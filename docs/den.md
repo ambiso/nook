@@ -252,6 +252,84 @@ den.aspects.sandbox-defaults.nook =
 
 A `nook` key on an aspect outside a sandbox does nothing.
 
+## What a sandbox needs on its host: quirks
+
+A sandbox changes nothing outside itself, except through nook's own settings
+(the `nook` class). No `nixos` or `homeManager` part of a sandbox reaches its
+owner or the owner's host.
+
+Some sandboxes still need something there, most often a port: an app in the
+sandbox listens, the sandbox forwards the port (`nook.networkArgs`), and the
+host has to open it in its firewall. That moves as data, through a
+[quirk](https://den.denful.dev/guides/quirks/), and only through a policy you write. nook
+forwards nothing itself; it makes a sandbox's quirk records readable:
+
+```nix
+den.lib.nook.sandboxQuirks { inherit host user; } "firewall"
+# => { steam = [ { udp = [ 50509 ]; } ]; dev = [ ]; }
+```
+
+It takes a policy's context (`host` and `user`, or a standalone `home`) and
+returns, per sandbox of that owner, the records its aspects emit for the
+quirk, from the guest system and the guest user alike.
+
+A complete example, with the data visible at each step:
+
+```nix
+# A quirk for firewall ports, and its consumer on every host.
+den.quirks.firewall.description = "ports an aspect needs open";
+den.schema.host.includes = [ den.aspects.firewall ];
+den.aspects.firewall.nixos =
+  { firewall, lib, ... }:
+  {
+    networking.firewall.allowedUDPPorts = lib.concatMap (f: f.udp or [ ]) firewall;
+  };
+
+# 1. In the sandbox: the app listens, the sandbox forwards the port, and the
+#    port is a firewall record (the guest's own firewall opens it too).
+den.aspects.vtubing = {
+  homeManager.programs.obs-studio.enable = true;
+  nook.networkArgs = [ "-u" "0.0.0.0/50509" ];
+  firewall.udp = [ 50509 ];
+};
+den.aspects."nook:steam" = {
+  includes = [ den.batteries.user-aspects ];
+  provides.to-users.includes = [ den.aspects.vtubing ];
+};
+
+# 2. Your policy: the steam sandbox's firewall records join its owner's scope.
+den.policies.sandbox-ports =
+  { host, user, ... }:
+  lib.imap0 (
+    i: record:
+    den.lib.policy.include {
+      name = "sandbox-port-steam-${toString i}";
+      firewall = record;
+    }
+  ) ((den.lib.nook.sandboxQuirks { inherit host user; } "firewall").steam or [ ]);
+
+# 3. Your pipe: a user's firewall records go to the user's host.
+den.policies.expose-ports =
+  { user, ... }:
+  [ (den.lib.policy.pipe.from "firewall" [ den.lib.policy.pipe.expose ]) ];
+
+den.schema.user.includes = [
+  den.policies.sandbox-ports
+  den.policies.expose-ports
+];
+```
+
+Every step is something you wrote, and each answers one question:
+
+- which data a sandbox offers: the quirks its aspects emit (step 1);
+- which of it the owner takes: your policy picks the quirk, and here the
+  sandbox (step 2);
+- what reaches the host: your pipe, as for any of the user's own quirks
+  (step 3).
+
+Quirks you don't forward stay in the sandbox. In a standalone home, step 2 reads `den.lib.nook.sandboxQuirks { inherit home; }`
+and the records stay in the home.
+
 ## What aspects see in a sandbox
 
 Three entities are in scope, so aspects choose by their arguments:
