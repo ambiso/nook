@@ -150,7 +150,7 @@ den.aspects."nook:steam".includes = [ den.aspects.example ];
 | --------------------- | ---------------------------------- | -------------------------------------------- | ------------------------------------ |
 | `nixos`               | guest system                       | guest system                                 | guest system, if the user is admitted |
 | `homeManager`, `user` | dropped, unless `example` fans out | guest user                                   | guest user                           |
-| `nook`                | runtime options                    | runtime options                              | runtime options                      |
+| `nook`                | runtime options                    | runtime options, if the user is admitted      | runtime options, if the user is admitted |
 
 ## Defaults for many sandboxes
 
@@ -207,8 +207,10 @@ per-sandbox option: they are declared, with their descriptions, in the
 The README's [profile examples](../README.md#3-define-profiles-and-rebuild-nixos)
 show them in use.
 
-Any aspect in the sandbox can use it, on the system or the user side, so a
-feature brings the access it needs:
+Any aspect in the sandbox can use it, so a feature brings the access it
+needs. From the user side, fanned out or in `"nook:alice@steam"`, it counts
+only if the sandbox admits its user (`den.batteries.user-aspects`), as in
+the recommended setup.
 
 ```nix
 den.aspects.gaming.nook = {

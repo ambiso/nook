@@ -277,6 +277,8 @@ in
 
   den-nook-class = expect "nook-class" {
     from-user-side = steam.startX;
+    # dev fans out the same aspect but doesn't admit its user.
+    user-side-needs-admission = !myHostSandboxes.dev.startX;
     from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
     home-manager-folded = steam.homeManager;
     module-args = steam.shell == pkgs.bashInteractive;
