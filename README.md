@@ -308,6 +308,20 @@ command path, display sockets, and D-Bus addresses required to enter the
 sandbox. Those runtime variables cannot be configured through `environment` or
 `hostEnvironment`; use the corresponding Nook options instead.
 
+## Use with den
+
+Configurations built with [den](https://den.denful.dev) can import
+`nook.flakeModules.den` instead of setting `programs.nook` by hand. A sandbox
+is then an aspect, attached to a user like a user to a host, and its username,
+system and hostname come from the owner:
+
+```nix
+den.hosts.x86_64-linux.laptop.users.alice.sandboxes.steam = { };
+den.aspects."nook:steam".provides.to-users.includes = [ den.aspects.gaming ];
+```
+
+See [docs/den.md](docs/den.md). Without den, nothing changes.
+
 ## Experimental Arch host installation
 
 Nook can evaluate its NixOS guests from standalone Home Manager on an Arch host.

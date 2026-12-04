@@ -7,6 +7,7 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    den.url = "github:denful/den";
   };
 
   outputs =
@@ -14,7 +15,8 @@
       self,
       nixpkgs,
       home-manager,
-    }:
+      ...
+    }@inputs:
     let
       systems = [
         "x86_64-linux"
@@ -27,6 +29,9 @@
       nixosModules.default = import ./nix/nixos.nix { inherit home-manager; };
       homeManagerModules.default = import ./nix/home-manager.nix { inherit home-manager; };
       overlays.default = final: _: { nook = final.callPackage ./. { }; };
+      # Optional: sandboxes as den entities. A flake-parts module, imported
+      # next to den's flakeModule. See docs/den.md.
+      flakeModules.den = import ./nix/den { inherit self; };
 
       packages = forAllSystems (
         system:
@@ -79,44 +84,52 @@
           meta = self.packages.${system}.nook.meta;
         };
       });
-      checks = forAllSystems (system: {
-        package = self.packages.${system}.nook;
-        module-identity = import ./tests/module-identity.nix {
+      checks = forAllSystems (
+        system:
+        import ./nix/den/checks.nix {
+          inherit self nixpkgs home-manager;
+          inherit (inputs) den;
           pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-        arch-host-profile = import ./tests/arch-host-profile.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-        arch-host-activation = import ./tests/arch-host-profile.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-          output = "activation";
-        };
-        arch-host-empty-activation = import ./tests/arch-host-profile.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-          enabled = false;
-          output = "activation";
-        };
-        integration = import ./tests/sandbox-systemd.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-        interactive-pty = import ./tests/interactive-pty.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-        portal-uid-matched = import ./tests/portal-uid.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-        proxy-client-uid-matched = import ./tests/proxy-client-uid.nix {
-          pkgs = pkgsFor system;
-          inherit home-manager;
-        };
-      });
+        }
+        // {
+          package = self.packages.${system}.nook;
+          module-identity = import ./tests/module-identity.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+          arch-host-profile = import ./tests/arch-host-profile.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+          arch-host-activation = import ./tests/arch-host-profile.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+            output = "activation";
+          };
+          arch-host-empty-activation = import ./tests/arch-host-profile.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+            enabled = false;
+            output = "activation";
+          };
+          integration = import ./tests/sandbox-systemd.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+          interactive-pty = import ./tests/interactive-pty.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+          portal-uid-matched = import ./tests/portal-uid.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+          proxy-client-uid-matched = import ./tests/proxy-client-uid.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
+        }
+      );
       formatter = forAllSystems (system: (pkgsFor system).nixfmt);
       devShells = forAllSystems (
         system:
