@@ -281,18 +281,25 @@ in
   # A standalone home that owns sandboxes.
   den.policies.nook-home =
     { home, ... }:
+    let
+      declaredHost =
+        if home.host == null then null else den.hosts.${home.system}.${home.host.name} or null;
+    in
     lib.optional (home.sandboxes != { }) (
       # A home bound to a declared host (`user@host`) gets that host's
       # osConfig, so it doesn't install nook's host units itself, and the
-      # host only installs units for its own users' sandboxes.
-      if home.host != null then
-        throw "nook: home `${home.name}` is bound to host `${home.host.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.host.system}.${home.host.name}.users.${home.userName}.sandboxes instead"
+      # host only installs units for its own users' sandboxes. A `user@host`
+      # home whose host isn't in den.hosts gets a synthetic host record
+      # (`{ name, system }`) and no osConfig: it is standalone.
+      if declaredHost != null then
+        throw "nook: home `${home.name}` is bound to host `${declaredHost.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.system}.${declaredHost.name}.users.${home.userName}.sandboxes instead"
       else
         den.lib.policy.include (ownerAspect {
           inherit (home) system sandboxes;
-          # den's user for the home; it runs on no declared host (above).
+          # den's bindings for the home: its user, and the undeclared host
+          # its name (`user@host`) refers to, if any.
           ownerUser = home.user;
-          ownerHost = null;
+          ownerHost = home.host;
           standalone = true;
         })
     );
