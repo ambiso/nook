@@ -58,6 +58,8 @@ let
       den.hosts.x86_64-linux.plain.users.bob.classes = [ "homeManager" ];
       den.homes.x86_64-linux.carol.sandboxes.steam = { };
       den.homes.x86_64-linux.dave = { };
+      # Named after a host den doesn't declare: still standalone.
+      den.homes.x86_64-linux."gina@archbox".sandboxes.steam = { };
 
       # A sandbox built through den and the same sandbox written for plain
       # nook (`plainTwin` below) must give the same guest Home Manager.
@@ -328,6 +330,7 @@ let
   plain = flake.nixosConfigurations.plain.config;
   carol = flake.homeConfigurations.carol.config;
   dave = flake.homeConfigurations.dave.config;
+  gina = flake.homeConfigurations."gina@archbox".config;
 
   myHostSandboxes = myHost.home-manager.users.alice.programs.nook.sandboxes;
   steam = myHostSandboxes.steam;
@@ -414,12 +417,14 @@ in
       myHostErin = guestOf myHost.home-manager.users.erin.programs.nook.sandboxes;
       piAlice = guestOf pi.home-manager.users.alice.programs.nook.sandboxes;
       carolHome = guestOf carol.programs.nook.sandboxes;
+      ginaHome = guestOf gina.programs.nook.sandboxes;
     in
     expect "owner" {
       owner-on-my-host = myHostAlice.owner.text == "alice@my-host";
       other-owner-on-my-host = myHostErin.owner.text == "erin@my-host";
       owner-on-pi = piAlice.owner.text == "alice@pi";
       standalone-home = carolHome.owner.text == "carol@none";
+      standalone-home-undeclared-host = ginaHome.owner.text == "gina@archbox";
       include-by-owner-host = piAlice ? arm-owner && !(myHostAlice ? arm-owner);
     };
 
@@ -565,6 +570,9 @@ in
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];
     host-integration = carol.programs.nook.hostIntegration.enable;
     no-nook-without-sandboxes = !(dave ? programs.nook);
+    undeclared-host-home =
+      lib.attrNames gina.programs.nook.sandboxes == [ "steam" ]
+      && gina.programs.nook.hostIntegration.enable;
     bound-home-refused =
       !(builtins.tryEval boundFlake.homeConfigurations."ivy@bound".config.programs.nook.enable).success
       && !(builtins.tryEval boundFlake.nixosConfigurations.bound.config.networking.hostName).success;

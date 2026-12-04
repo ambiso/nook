@@ -54,6 +54,7 @@ den.hosts.x86_64-linux.laptop.users.alice = {
 # standalone Home Manager (Arch etc.): nook's Home Manager module and
 # programs.nook.hostIntegration are turned on. Not for a home bound to one of
 # your den hosts (`"alice@laptop"`): declare the sandboxes on that host's user.
+# A home named after a host den doesn't declare (`"alice@archbox"`) is fine.
 den.homes.x86_64-linux.alice.sandboxes.steam = { };
 ```
 
@@ -344,8 +345,9 @@ Three entities are in scope, so aspects choose by their arguments:
   apply only in sandboxes.
   - `sandbox.ownerUser` is the real user who owns it. For a standalone home,
     it is the user den binds for the home.
-  - `sandbox.ownerHost` is the real host it runs on, or `null` for a
-    standalone home.
+  - `sandbox.ownerHost` is the real host it runs on. For a standalone home,
+    it is den's record (`{ name, system }`) of the host named by `user@host`,
+    or `null`.
 
 `host` and `user` stay the guest's own. A sandbox that should depend on where
 it runs asks its owner:
