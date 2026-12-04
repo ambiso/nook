@@ -99,6 +99,15 @@ The unprefixed `den.aspects.alice` and `den.aspects.steam` never reach a
 sandbox: they are your real user and a real host. A declaration can still point
 the sandbox at another aspect with `sandboxes.<name>.aspect`.
 
+One name, one aspect, as in den: a sandbox and an owner with the same name
+share `"nook:<name>"`, just as den's `den.aspects.<name>` serves both a host and
+a user with that name. A sandbox `dev` and a user `dev` both get
+`den.aspects."nook:dev"`: its `nixos` part in the sandbox `dev`, and its user
+parts (`homeManager`, `nook`, …) in every sandbox `dev` owns. nook keeps den's
+rule rather than invent its own (such as `"nook:dev@*"`), so the names read the
+same as den's. If the overlap is unwanted, name the sandbox differently from
+its owners, or point it at another aspect with `sandboxes.<name>.aspect`.
+
 ### Recommended: fan out, and admit the user
 
 ```nix
