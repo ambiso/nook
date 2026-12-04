@@ -170,8 +170,7 @@ let
                       users.users.${ownerUser.userName}.home = lib.mkForce config.home.homeDirectory;
                     }
                     // lib.optionalAttrs (lib.elem "homeManager" declaration.userClasses) {
-                      home-manager.users.${ownerUser.userName}.home.homeDirectory =
-                        lib.mkForce config.home.homeDirectory;
+                      home-manager.users.${ownerUser.userName}.home.homeDirectory = lib.mkForce config.home.homeDirectory;
                     }
                   )
                 ];
@@ -227,14 +226,19 @@ in
   den.policies.nook-home =
     { home, ... }:
     lib.optional (home.sandboxes != { }) (
-      den.lib.policy.include (ownerAspect {
-        inherit (home) system sandboxes;
-        # den's bindings for the home: its user, and the host its name
-        # (`user@host`) refers to, if any.
-        ownerUser = home.user;
-        ownerHost = home.host;
-        standalone = true;
-      })
+      # A home bound to a declared host (`user@host`) gets that host's
+      # osConfig, so it doesn't install nook's host units itself, and the
+      # host only installs units for its own users' sandboxes.
+      if home.host != null then
+        throw "nook: home `${home.name}` is bound to host `${home.host.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.host.system}.${home.host.name}.users.${home.userName}.sandboxes instead"
+      else
+        den.lib.policy.include (ownerAspect {
+          inherit (home) system sandboxes;
+          # den's user for the home; it runs on no declared host (above).
+          ownerUser = home.user;
+          ownerHost = null;
+          standalone = true;
+        })
     );
 
   den.schema.host.includes = [

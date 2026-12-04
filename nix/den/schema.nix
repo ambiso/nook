@@ -74,8 +74,8 @@ in
     options.ownerHost = lib.mkOption {
       type = lib.types.nullOr lib.types.raw;
       description = ''
-        The real den host the sandbox runs on. For a standalone home, the host
-        its `user@host` name refers to, or null.
+        The real den host the sandbox runs on, or null for a standalone home
+        (which has no declared host: see the `nook-home` policy).
       '';
     };
   };

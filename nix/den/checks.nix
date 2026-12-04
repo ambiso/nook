@@ -235,6 +235,23 @@ let
       ];
     }).config.flake;
 
+  # A home bound to a declared host, which nook refuses. On its own: the
+  # refusal fails the whole fleet's outputs.
+  boundFlake =
+    (lib.evalModules {
+      specialArgs.inputs = {
+        inherit nixpkgs home-manager den;
+      };
+      modules = [
+        den.flakeModule
+        self.flakeModules.den
+        {
+          den.hosts.x86_64-linux.bound.users.ivy.classes = [ "homeManager" ];
+          den.homes.x86_64-linux."ivy@bound".sandboxes.dev = { };
+        }
+      ];
+    }).config.flake;
+
   myHost = flake.nixosConfigurations.my-host.config;
   pi = flake.nixosConfigurations.pi.config;
   plain = flake.nixosConfigurations.plain.config;
@@ -443,5 +460,8 @@ in
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];
     host-integration = carol.programs.nook.hostIntegration.enable;
     no-nook-without-sandboxes = !(dave ? programs.nook);
+    bound-home-refused =
+      !(builtins.tryEval boundFlake.homeConfigurations."ivy@bound".config.programs.nook.enable).success
+      && !(builtins.tryEval boundFlake.nixosConfigurations.bound.config.networking.hostName).success;
   };
 }
