@@ -163,6 +163,11 @@ let
           podman = true;
           shell = lib.mkDefault pkgs.bashInteractive;
         };
+      # Its includes and its fan-out work as on any host.
+      den.aspects.every-sandbox.includes = [ den.aspects.every-sandbox-system ];
+      den.aspects.every-sandbox-system.nixos.environment.etc.every-sandbox.text = "system";
+      den.aspects.every-sandbox.provides.to-users.includes = [ den.aspects.every-sandbox-user ];
+      den.aspects.every-sandbox-user.homeManager.home.file.every-sandbox.text = "user";
 
       # nook's own programs.nook.defaults, set in the owner's home, reaches
       # every sandbox of that home. A second owner on my-host tells the scopes
@@ -179,10 +184,22 @@ let
       den.aspects.alice-on-my-host.homeManager.programs.nook.defaults.dnsSearch = [ "alice.my-host" ];
       # alice's sandboxes on every host.
       den.aspects.alice.homeManager.programs.nook.defaults.environment.OWNER = "alice";
+
+      # An owner whose home isn't /home/<name>: the guest account and its
+      # home follow the owner, not define-user's default.
+      den.hosts.x86_64-linux.srv.users.hana = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+      };
+      den.aspects.srv.nixos.users.users.hana.home = lib.mkForce "/srv/hana";
+      den.aspects.hana = {
+        homeManager.home.homeDirectory = lib.mkForce "/srv/hana";
+      };
     };
 
   # The `hm-twin` sandbox of the fixture, written for plain nook: the same
-  # account, state versions, sandbox defaults (`every-sandbox`) and home.
+  # account, state versions, sandbox defaults (`every-sandbox`, with its
+  # fan-out) and home.
   plainTwin =
     (lib.nixosSystem {
       system = "x86_64-linux";
@@ -203,7 +220,13 @@ let
                 sandboxes.hm-twin = {
                   podman = true;
                   shell = pkgs.bashInteractive;
-                  homeManagerModules = [ { home.file.twin.text = "twin"; } ];
+                  homeManagerModules = [
+                    {
+                      home.file.twin.text = "twin";
+                      # every-sandbox's fan-out
+                      home.file.every-sandbox.text = "user";
+                    }
+                  ];
                 };
               };
             };
@@ -221,6 +244,23 @@ let
         den.flakeModule
         self.flakeModules.den
         fixture
+      ];
+    }).config.flake;
+
+  # A home bound to a declared host, which nook refuses. On its own: the
+  # refusal fails the whole fleet's outputs.
+  boundFlake =
+    (lib.evalModules {
+      specialArgs.inputs = {
+        inherit nixpkgs home-manager den;
+      };
+      modules = [
+        den.flakeModule
+        self.flakeModules.den
+        {
+          den.hosts.x86_64-linux.bound.users.ivy.classes = [ "homeManager" ];
+          den.homes.x86_64-linux."ivy@bound".sandboxes.dev = { };
+        }
       ];
     }).config.flake;
 
@@ -277,7 +317,11 @@ in
 
   den-nook-class = expect "nook-class" {
     from-user-side = steam.startX;
+    # dev fans out the same aspect but doesn't admit its user.
+    user-side-needs-admission = !myHostSandboxes.dev.startX;
     from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
+    schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
+    schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
     home-manager-folded = steam.homeManager;
     module-args = steam.shell == pkgs.bashInteractive;
     owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
@@ -415,9 +459,23 @@ in
       == "aarch64-linux";
   };
 
+  den-owner-home =
+    let
+      srv = flake.nixosConfigurations.srv.config;
+      srvGuest = srv.home-manager.users.hana.programs.nook.sandboxes.steam._container;
+    in
+    expect "owner-home" {
+      owner = srv.users.users.hana.home == "/srv/hana";
+      guest-account = srvGuest.users.users.hana.home == "/srv/hana";
+      guest-home = srvGuest.home-manager.users.hana.home.homeDirectory == "/srv/hana";
+    };
+
   den-home = expect "home" {
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];
     host-integration = carol.programs.nook.hostIntegration.enable;
     no-nook-without-sandboxes = !(dave ? programs.nook);
+    bound-home-refused =
+      !(builtins.tryEval boundFlake.homeConfigurations."ivy@bound".config.programs.nook.enable).success
+      && !(builtins.tryEval boundFlake.nixosConfigurations.bound.config.networking.hostName).success;
   };
 }

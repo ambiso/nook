@@ -100,7 +100,12 @@ let
     else
       (hostsApply {
         ${system}.${name} = declared // {
-          aspect = guestAspect;
+          # The sandbox's aspect, and every sandbox's: plain includes, so
+          # their own includes, batteries and fan-out work as on any host.
+          aspect = {
+            name = "<nook:guest:${name}>";
+            includes = [ guestAspect ] ++ den.schema.sandbox.includes;
+          };
           # nspawn names the guest `<sandbox>-<instance>` when it starts.
           hostName = "";
           intoAttr = [ ];
@@ -159,7 +164,21 @@ let
                 # nook folds Home Manager into the guest. Without it, the
                 # guest has no Home Manager, as in plain nook.
                 homeManager = lib.elem "homeManager" declaration.userClasses;
-                nixosModules = [ guest.mainModule ];
+                nixosModules = [
+                  guest.mainModule
+                  # The guest account is the owner's: same home, whatever a
+                  # guest user aspect (like den.batteries.define-user,
+                  # which assumes /home/<name>) says.
+                  (
+                    { lib, ... }:
+                    {
+                      users.users.${ownerUser.userName}.home = lib.mkForce config.home.homeDirectory;
+                    }
+                    // lib.optionalAttrs (lib.elem "homeManager" declaration.userClasses) {
+                      home-manager.users.${ownerUser.userName}.home.homeDirectory = lib.mkForce config.home.homeDirectory;
+                    }
+                  )
+                ];
               }
             ) sandboxes;
           };
@@ -179,13 +198,6 @@ in
           nixos.imports = [ self.nixosModules.default ];
         }
     );
-
-  # Guest system: every sandbox gets `den.schema.sandbox.includes`. Whether the
-  # guest user may change the guest system (`den.batteries.user-aspects`) is the
-  # sandbox's own choice, as on a real host.
-  den.policies.nook-guest =
-    { host, ... }:
-    lib.optionals host.isSandbox (map den.lib.policy.include den.schema.sandbox.includes);
 
   # A user on a real host who owns sandboxes.
   den.policies.nook-user =
@@ -212,19 +224,23 @@ in
   den.policies.nook-home =
     { home, ... }:
     lib.optional (home.sandboxes != { }) (
-      den.lib.policy.include (ownerAspect {
-        inherit (home) system sandboxes;
-        # den's bindings for the home: its user, and the host its name
-        # (`user@host`) refers to, if any.
-        ownerUser = home.user;
-        ownerHost = home.host;
-        standalone = true;
-      })
+      # A home bound to a declared host (`user@host`) gets that host's
+      # osConfig, so it doesn't install nook's host units itself, and the
+      # host only installs units for its own users' sandboxes.
+      if home.host != null then
+        throw "nook: home `${home.name}` is bound to host `${home.host.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.host.system}.${home.host.name}.users.${home.userName}.sandboxes instead"
+      else
+        den.lib.policy.include (ownerAspect {
+          inherit (home) system sandboxes;
+          # den's user for the home; it runs on no declared host (above).
+          ownerUser = home.user;
+          ownerHost = null;
+          standalone = true;
+        })
     );
 
   den.schema.host.includes = [
     den.policies.nook-host
-    den.policies.nook-guest
   ];
   den.schema.user.includes = [ den.policies.nook-user ];
   den.schema.home.includes = [ den.policies.nook-home ];

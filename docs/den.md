@@ -52,7 +52,8 @@ den.hosts.x86_64-linux.laptop.users.alice = {
 };
 
 # standalone Home Manager (Arch etc.): nook's Home Manager module and
-# programs.nook.hostIntegration are turned on
+# programs.nook.hostIntegration are turned on. Not for a home bound to one of
+# your den hosts (`"alice@laptop"`): declare the sandboxes on that host's user.
 den.homes.x86_64-linux.alice.sandboxes.steam = { };
 ```
 
@@ -97,6 +98,15 @@ As for den's users, the guest user gets every one of its aspects that exists.
 The unprefixed `den.aspects.alice` and `den.aspects.steam` never reach a
 sandbox: they are your real user and a real host. A declaration can still point
 the sandbox at another aspect with `sandboxes.<name>.aspect`.
+
+One name, one aspect, as in den: a sandbox and an owner with the same name
+share `"nook:<name>"`, just as den's `den.aspects.<name>` serves both a host and
+a user with that name. A sandbox `dev` and a user `dev` both get
+`den.aspects."nook:dev"`: its `nixos` part in the sandbox `dev`, and its user
+parts (`homeManager`, `nook`, …) in every sandbox `dev` owns. nook keeps den's
+rule rather than invent its own (such as `"nook:dev@*"`), so the names read the
+same as den's. If the overlap is unwanted, name the sandbox differently from
+its owners, or point it at another aspect with `sandboxes.<name>.aspect`.
 
 ### Recommended: fan out, and admit the user
 
@@ -150,7 +160,7 @@ den.aspects."nook:steam".includes = [ den.aspects.example ];
 | --------------------- | ---------------------------------- | -------------------------------------------- | ------------------------------------ |
 | `nixos`               | guest system                       | guest system                                 | guest system, if the user is admitted |
 | `homeManager`, `user` | dropped, unless `example` fans out | guest user                                   | guest user                           |
-| `nook`                | runtime options                    | runtime options                              | runtime options                      |
+| `nook`                | runtime options                    | runtime options, if the user is admitted      | runtime options, if the user is admitted |
 
 ## Defaults for many sandboxes
 
@@ -207,8 +217,10 @@ per-sandbox option: they are declared, with their descriptions, in the
 The README's [profile examples](../README.md#3-define-profiles-and-rebuild-nixos)
 show them in use.
 
-Any aspect in the sandbox can use it, on the system or the user side, so a
-feature brings the access it needs:
+Any aspect in the sandbox can use it, so a feature brings the access it
+needs. From the user side, fanned out or in `"nook:alice@steam"`, it counts
+only if the sandbox admits its user (`den.batteries.user-aspects`), as in
+the recommended setup.
 
 ```nix
 den.aspects.gaming.nook = {
@@ -254,8 +266,8 @@ Three entities are in scope, so aspects choose by their arguments:
   apply only in sandboxes.
   - `sandbox.ownerUser` is the real user who owns it. For a standalone home,
     it is the user den binds for the home.
-  - `sandbox.ownerHost` is the real host it runs on. For a standalone home, it
-    is the host named by `user@host`, or `null`.
+  - `sandbox.ownerHost` is the real host it runs on, or `null` for a
+    standalone home.
 
 `host` and `user` stay the guest's own. A sandbox that should depend on where
 it runs asks its owner:
@@ -286,6 +298,9 @@ den.aspects.audio.includes = [
 - nook's `homeManager` switch (`programs.nook.sandboxes.<name>.homeManager`),
   from `userClasses`: with `"homeManager"` (the default), den's Home Manager
   integration is folded into the guest
+- the guest account's home directory (and its Home Manager `homeDirectory`):
+  the owner's, forced, so a guest user aspect like `den.batteries.define-user`
+  (which assumes `/home/<name>`) can't move it
 
 ## Sandboxes don't add hosts
 
