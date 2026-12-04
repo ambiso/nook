@@ -140,16 +140,22 @@ let
       }
     ) sandboxes;
 
+  # The den host a `user@host` home is bound to, if den declares it. A home
+  # named after a host den doesn't declare gets a synthetic host record
+  # (`{ name, system }`) and no osConfig: it is standalone.
+  declaredHostOf =
+    home: if home.host == null then null else den.hosts.${home.system}.${home.host.name} or null;
+
   # The guests of the owner a policy's context names: `host` and `user`, or a
-  # standalone `home`. A guest system (or a home bound to a host, refused in
-  # nook-home) has none.
+  # standalone `home`. A guest system (or a home bound to a declared host,
+  # refused in nook-home) has none.
   guestsOf =
     ctx:
     if (ctx.home or null) != null then
-      lib.optionalAttrs (ctx.home.host == null) (guestsFor {
+      lib.optionalAttrs (declaredHostOf ctx.home == null) (guestsFor {
         inherit (ctx.home) system sandboxes;
         ownerUser = ctx.home.user;
-        ownerHost = null;
+        ownerHost = ctx.home.host;
       })
     else if ctx.host.isSandbox then
       { }
@@ -161,12 +167,80 @@ let
         ownerHost = ctx.host;
       };
 
+  # One emitted quirk entry as den hands it to a consumer in the emitting
+  # scope (den's assemble-pipes): a list gives one record per element, and a
+  # function of the pipeline's context (`{ host, user, sandbox, ... }`) is
+  # applied in the scope that emitted it, so `host` is the guest, not whoever
+  # reads the records. A function that needs more (`config`, `pkgs`) can only
+  # be resolved inside the guest's own evaluation and can't be forwarded.
+  entryRecords =
+    entry:
+    let
+      ctx = entry.ctx or { };
+      resolve =
+        value:
+        if !builtins.isFunction value then
+          [ value ]
+        else
+          let
+            args = builtins.functionArgs value;
+            missing = builtins.filter (k: !args.${k} && k != "lib" && !(ctx ? ${k})) (builtins.attrNames args);
+            result = value (builtins.intersectAttrs args ctx // { inherit lib; });
+          in
+          if missing != [ ] then
+            [
+              (throw "nook: a `${entry.class}` quirk record of `${entry.identity}` needs ${
+                lib.concatMapStringsSep ", " (k: "`${k}`") missing
+              }, which only the sandbox's own evaluation has; it can't be read outside the sandbox")
+            ]
+          else if builtins.isList result then
+            result
+          else
+            [ result ];
+      value = entry.module;
+    in
+    builtins.concatMap resolve (if builtins.isList value then value else [ value ]);
+
   # The records a guest's aspects emit for one quirk, from its system and its
-  # user alike, as den resolves them for the guest.
+  # user alike, each resolved in the scope that emitted it. The guest
+  # system's resolve holds its own records, and its user's only where the
+  # sandbox admits the user (den.batteries.user-aspects); the user's own
+  # resolve adds the rest of the user's aspects. What the sandbox fans out to
+  # its user (`provides.to-users`) without admitting it reaches only the
+  # guest's Home Manager, not these records.
   guestQuirk =
     quirk: guest:
-    map (entry: entry.module)
-      (den.lib.aspects.resolve quirk (den.lib.resolveEntity "host" { host = guest; })).imports or [ ];
+    let
+      entriesOf = entity: (den.lib.aspects.resolve quirk entity).imports or [ ];
+      systemEntries = entriesOf (den.lib.resolveEntity "host" { host = guest; });
+      # An admitted user's records are already among the system's.
+      admitted = map (entry: entry.identity) (builtins.filter (entry: entry.ctx ? user) systemEntries);
+      userEntries = lib.concatMap (
+        user:
+        map
+          (
+            entry:
+            entry
+            // {
+              ctx = {
+                inherit (guest) sandbox;
+              }
+              // entry.ctx;
+            }
+          )
+          (
+            builtins.filter (entry: !(lib.elem entry.identity admitted)) (
+              entriesOf (
+                den.lib.resolveEntity "user" {
+                  host = guest;
+                  inherit user;
+                }
+              )
+            )
+          )
+      ) (builtins.attrValues guest.users);
+    in
+    lib.concatMap entryRecords (systemEntries ++ userEntries);
 
   # The owner's side: nook itself and one programs.nook.sandboxes entry per
   # sandbox, with the guest system and the guest's `nook` class content.
@@ -282,15 +356,13 @@ in
   den.policies.nook-home =
     { home, ... }:
     let
-      declaredHost =
-        if home.host == null then null else den.hosts.${home.system}.${home.host.name} or null;
+      declaredHost = declaredHostOf home;
     in
     lib.optional (home.sandboxes != { }) (
       # A home bound to a declared host (`user@host`) gets that host's
       # osConfig, so it doesn't install nook's host units itself, and the
-      # host only installs units for its own users' sandboxes. A `user@host`
-      # home whose host isn't in den.hosts gets a synthetic host record
-      # (`{ name, system }`) and no osConfig: it is standalone.
+      # host only installs units for its own users' sandboxes. A home named
+      # after an undeclared host is standalone (declaredHostOf).
       if declaredHost != null then
         throw "nook: home `${home.name}` is bound to host `${declaredHost.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.system}.${declaredHost.name}.users.${home.userName}.sandboxes instead"
       else

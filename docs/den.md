@@ -272,7 +272,14 @@ den.lib.nook.sandboxQuirks { inherit host user; } "firewall"
 
 It takes a policy's context (`host` and `user`, or a standalone `home`) and
 returns, per sandbox of that owner, the records its aspects emit for the
-quirk, from the guest system and the guest user alike.
+quirk, from the guest system and the guest user alike. Each record is what a
+consumer inside the sandbox gets: a list gives one record per element, and a
+record written as a function of `{ host, user, sandbox, ... }` is applied in the
+sandbox, so its `host` is the guest. A record that needs the guest's `config`
+or `pkgs` can't be read outside it. The guest user's records come from its own
+aspects (`"nook:<owner>@<sandbox>"` and the others below); what the sandbox fans
+out to it (`provides.to-users`) is among them only where the sandbox admits its
+user (`den.batteries.user-aspects`), as in step 1.
 
 A complete example, with the data visible at each step:
 
@@ -328,8 +335,9 @@ Every step is something you wrote, and each answers one question:
 - what reaches the host: your pipe, as for any of the user's own quirks
   (step 3).
 
-Quirks you don't forward stay in the sandbox. In a standalone home, step 2 reads `den.lib.nook.sandboxQuirks { inherit home; }`
-and the records stay in the home.
+Quirks you don't forward stay in the sandbox. In a standalone home, step 2
+reads `den.lib.nook.sandboxQuirks { inherit home; }` and the records stay in
+the home.
 
 ## What aspects see in a sandbox
 

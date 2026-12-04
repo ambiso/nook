@@ -239,6 +239,32 @@ let
       };
       # From the sandbox's own side; not forwarded by the policy below.
       den.aspects."nook:chat".firewall.udp = [ 6000 ];
+      # What policies read: lists give one record each, and functions are
+      # applied in the guest (`host` is the sandbox's, not the reader's).
+      # chat doesn't admit its user; its user's records are read all the same.
+      den.quirks.probe.description = "records as policies read them";
+      den.aspects."nook:chat" = {
+        probe = [
+          { n = 1; }
+          { n = 2; }
+        ];
+        includes = [
+          {
+            probe =
+              { host, sandbox, ... }:
+              {
+                scope = "${host.name}/${sandbox.name}";
+              };
+          }
+        ];
+      };
+      den.aspects."nook:gina@chat".probe =
+        { user, sandbox, ... }:
+        {
+          scope = "${user.userName}@${sandbox.name}";
+        };
+      # A home on a host den doesn't declare has readable records too.
+      den.aspects."nook:gina@steam".probe.home = "archbox";
       # The user's policies (in den.schema.user.includes above): vtube's ports
       # into the owner's scope, and every user's ports up to its host.
       den.policies.sandbox-ports =
@@ -563,6 +589,18 @@ in
       readable-in-a-home =
         fleet.den.lib.nook.sandboxQuirks { home = kim; } "firewall" == {
           vtube = [ { udp = [ 50509 ]; } ];
+        };
+      resolved-in-the-guest =
+        (fleet.den.lib.nook.sandboxQuirks lanGina "probe").chat == [
+          { n = 1; }
+          { n = 2; }
+          { scope = "chat/chat"; }
+          { scope = "gina@chat"; }
+        ];
+      readable-in-a-home-on-an-undeclared-host =
+        fleet.den.lib.nook.sandboxQuirks { home = fleet.den.homes.x86_64-linux."gina@archbox"; } "probe"
+        == {
+          steam = [ { home = "archbox"; } ];
         };
     };
 
