@@ -163,6 +163,11 @@ let
           podman = true;
           shell = lib.mkDefault pkgs.bashInteractive;
         };
+      # Its includes and its fan-out work as on any host.
+      den.aspects.every-sandbox.includes = [ den.aspects.every-sandbox-system ];
+      den.aspects.every-sandbox-system.nixos.environment.etc.every-sandbox.text = "system";
+      den.aspects.every-sandbox.provides.to-users.includes = [ den.aspects.every-sandbox-user ];
+      den.aspects.every-sandbox-user.homeManager.home.file.every-sandbox.text = "user";
 
       # nook's own programs.nook.defaults, set in the owner's home, reaches
       # every sandbox of that home. A second owner on my-host tells the scopes
@@ -193,7 +198,8 @@ let
     };
 
   # The `hm-twin` sandbox of the fixture, written for plain nook: the same
-  # account, state versions, sandbox defaults (`every-sandbox`) and home.
+  # account, state versions, sandbox defaults (`every-sandbox`, with its
+  # fan-out) and home.
   plainTwin =
     (lib.nixosSystem {
       system = "x86_64-linux";
@@ -214,7 +220,13 @@ let
                 sandboxes.hm-twin = {
                   podman = true;
                   shell = pkgs.bashInteractive;
-                  homeManagerModules = [ { home.file.twin.text = "twin"; } ];
+                  homeManagerModules = [
+                    {
+                      home.file.twin.text = "twin";
+                      # every-sandbox's fan-out
+                      home.file.every-sandbox.text = "user";
+                    }
+                  ];
                 };
               };
             };
@@ -308,6 +320,8 @@ in
     # dev fans out the same aspect but doesn't admit its user.
     user-side-needs-admission = !myHostSandboxes.dev.startX;
     from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
+    schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
+    schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
     home-manager-folded = steam.homeManager;
     module-args = steam.shell == pkgs.bashInteractive;
     owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";

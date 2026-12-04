@@ -100,7 +100,12 @@ let
     else
       (hostsApply {
         ${system}.${name} = declared // {
-          aspect = guestAspect;
+          # The sandbox's aspect, and every sandbox's: plain includes, so
+          # their own includes, batteries and fan-out work as on any host.
+          aspect = {
+            name = "<nook:guest:${name}>";
+            includes = [ guestAspect ] ++ den.schema.sandbox.includes;
+          };
           # nspawn names the guest `<sandbox>-<instance>` when it starts.
           hostName = "";
           intoAttr = [ ];
@@ -194,13 +199,6 @@ in
         }
     );
 
-  # Guest system: every sandbox gets `den.schema.sandbox.includes`. Whether the
-  # guest user may change the guest system (`den.batteries.user-aspects`) is the
-  # sandbox's own choice, as on a real host.
-  den.policies.nook-guest =
-    { host, ... }:
-    lib.optionals host.isSandbox (map den.lib.policy.include den.schema.sandbox.includes);
-
   # A user on a real host who owns sandboxes.
   den.policies.nook-user =
     {
@@ -243,7 +241,6 @@ in
 
   den.schema.host.includes = [
     den.policies.nook-host
-    den.policies.nook-guest
   ];
   den.schema.user.includes = [ den.policies.nook-user ];
   den.schema.home.includes = [ den.policies.nook-home ];
