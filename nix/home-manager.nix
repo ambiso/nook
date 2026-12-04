@@ -144,8 +144,11 @@ let
     };
   };
   profileType = types.submoduleWith {
-    # `pkgs` is a module argument, set by profileModule: the owner's pkgs,
-    # with the sandbox's `overlays` applied.
+    # `pkgs` is the owner's pkgs and stays a special argument, so a sandbox's
+    # `imports` may depend on it. The sandbox's overlays can't take part in
+    # import resolution (they belong to the configuration being assembled);
+    # they reach `shell` and `packages`, which are functions of the overlaid set.
+    specialArgs = { inherit pkgs; };
     # Apply shared modules within each profile's module evaluation, so defaults,
     # imports and overrides have the same semantics as other NixOS/HM options.
     modules = [
@@ -154,11 +157,36 @@ let
     ];
   };
   profileModule =
-    { name, config, ... }:
+    {
+      name,
+      config,
+      options,
+      ...
+    }:
     let
       cfg = config;
-      shellPackage = cfg.shell;
-      packages = cfg.packages;
+      # `shell` and `packages` are functions of the sandbox's package set,
+      # called once the configuration is complete: the overlays are only
+      # known then, so they can't reach the module arguments `imports` sees.
+      shellPackage = cfg.shell sandboxPkgs;
+      packages = cfg.packages sandboxPkgs;
+      # Plain values are fully supported, but in a sandbox with overlays they
+      # miss them: name each such definition.
+      plainDefinitions =
+        option: isEmpty:
+        map (def: def.file) (
+          builtins.filter (
+            def: !(builtins.isFunction def.value) && !(isEmpty def.value)
+          ) options.${option}.definitionsWithLocations
+        );
+      plainWarnings =
+        option: example:
+        map (
+          file:
+          "programs.nook.sandboxes.${name}.${option} is set to a plain value${
+            lib.optionalString (file != "<unknown-file>") " in ${file}"
+          }; write `${option} = ${example}` so the sandbox's overlays apply to it."
+        );
       home = homeConfig.home.homeDirectory;
       username = homeConfig.home.username;
       stateRoot =
@@ -242,7 +270,7 @@ let
       ];
       homeManagerEnabled = cfg.homeManager;
       # The owner's pkgs with this sandbox's overlays, for the guest system
-      # (and its Home Manager) and the sandbox's own modules. Without
+      # (and its Home Manager), `shell` and `packages`. Without
       # overlays it is the owner's pkgs itself, so nothing is evaluated twice.
       # nook's own helpers keep using the owner's pkgs.
       sandboxPkgs =
@@ -794,15 +822,30 @@ let
       imports = [ (lib.mkRenamedOptionModule [ "desktopFileSuffix" ] [ "desktopNameSuffix" ]) ];
       options = {
         shell = lib.mkOption {
-          type = types.package;
-          default = pkgs.fish;
-          defaultText = lib.literalExpression "pkgs.fish";
-          example = lib.literalExpression "pkgs.bashInteractive";
-          description = "Shell package for this sandbox; its main executable is used for interactive entry.";
+          # A plain package works; with `overlays` it misses them and warns.
+          type = types.coercedTo types.package (package: _: package) (types.functionTo types.package);
+          default = pkgs: pkgs.fish;
+          defaultText = lib.literalExpression "pkgs: pkgs.fish";
+          example = lib.literalExpression "pkgs: pkgs.bashInteractive";
+          description = ''
+            Shell package for this sandbox, as a function of its package set
+            (the owner's pkgs with this sandbox's `overlays`); its main
+            executable is used for interactive entry.
+          '';
         };
         packages = lib.mkOption {
-          type = types.listOf types.package;
-          default = [ ];
+          # A plain list works; with `overlays` it misses them and warns.
+          type = types.coercedTo (types.listOf types.package) (packages: _: packages) (
+            types.functionTo (types.listOf types.package)
+          );
+          default = _: [ ];
+          defaultText = lib.literalExpression "pkgs: [ ]";
+          example = lib.literalExpression "pkgs: [ pkgs.git pkgs.ripgrep ]";
+          description = ''
+            Packages for the sandbox user, as a function of the sandbox's
+            package set (the owner's pkgs with this sandbox's `overlays`).
+            Definitions merge into one list.
+          '';
         };
         overlays = lib.mkOption {
           type = types.listOf (
@@ -818,9 +861,10 @@ let
           description = ''
             nixpkgs overlays for this sandbox, applied on top of the owner's
             pkgs. They reach the guest system (and its Home Manager) and the
-            `pkgs` argument of this sandbox's modules, so `packages` can use
-            them. The owner's own pkgs are unchanged. Set
-            `programs.nook.defaults.overlays` for every sandbox.
+            package set `shell` and `packages` are called with
+            (`packages = pkgs: [ pkgs.my-tool ]`). The `pkgs` argument of this
+            sandbox's modules stays the owner's pkgs, so `imports` may depend
+            on it. Set `programs.nook.defaults.overlays` for every sandbox.
           '';
         };
         nixosModules = lib.mkOption {
@@ -1070,6 +1114,11 @@ let
           );
           default = { };
         };
+        _warnings = lib.mkOption {
+          type = types.listOf types.str;
+          readOnly = true;
+          internal = true;
+        };
         _profile = lib.mkOption {
           type = types.package;
           readOnly = true;
@@ -1110,7 +1159,10 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _module.args.pkgs = sandboxPkgs;
+        _warnings = lib.optionals (cfg.overlays != [ ]) (
+          plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
+          ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
+        );
         _profile = profile;
         _container = container;
         _appData = appData;
@@ -1326,6 +1378,7 @@ in
       '';
     })
     (lib.mkIf outer.enable {
+      warnings = lib.concatMap (sandbox: sandbox._warnings) (lib.attrValues cfg);
       assertions = lib.concatLists (
         lib.mapAttrsToList (
           name: sandbox:
