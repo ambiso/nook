@@ -324,6 +324,11 @@ the sandbox.
     };
   };
 
+  # alice's account and home directory on my-host. nook gives every guest the
+  # owner's home directory, so the account must exist (without it, the home is
+  # /var/empty).
+  den.aspects.alice.includes = [ den.batteries.define-user ];
+
   # The host, as in the README: unfree packages and graphics.
   den.aspects.my-host.nixos = {
     nixpkgs.config.allowUnfree = true;

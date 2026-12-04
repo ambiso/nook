@@ -48,6 +48,18 @@ let
       den.homes.x86_64-linux.carol.sandboxes.steam = { };
       den.homes.x86_64-linux.dave = { };
 
+      # A sandbox built through den and the same sandbox written for plain
+      # nook (`plainTwin` below) must give the same guest Home Manager.
+      den.hosts.x86_64-linux.twin.users.frank = {
+        classes = [ "homeManager" ];
+        sandboxes.hm-twin = { };
+      };
+      den.aspects."nook:hm-twin".provides.to-users.includes = [
+        {
+          homeManager.home.file.twin.text = "twin";
+        }
+      ];
+
       # The owner's own aspect must not reach the guest.
       den.aspects.alice.homeManager.home.file.owner-only.text = "owner";
 
@@ -153,6 +165,37 @@ let
       # alice's sandboxes on every host.
       den.aspects.alice.homeManager.programs.nook.defaults.environment.OWNER = "alice";
     };
+
+  # The `hm-twin` sandbox of the fixture, written for plain nook: the same
+  # account, state versions, sandbox defaults (`every-sandbox`) and home.
+  plainTwin =
+    (lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        self.nixosModules.default
+        (
+          { pkgs, ... }:
+          {
+            system.stateVersion = "26.05";
+            users.users.frank = {
+              isNormalUser = true;
+              home = "/home/frank";
+            };
+            home-manager.users.frank = {
+              home.stateVersion = "26.05";
+              programs.nook = {
+                enable = true;
+                sandboxes.hm-twin = {
+                  podman = true;
+                  shell = pkgs.bashInteractive;
+                  homeManagerModules = [ { home.file.twin.text = "twin"; } ];
+                };
+              };
+            };
+          }
+        )
+      ];
+    }).config;
 
   flake =
     (lib.evalModules {
@@ -287,6 +330,51 @@ in
       not-admitted-system-stays-out = !(dev.environment.etc ? alice-dev);
       fan-out-system-lands-without-admission = dev.environment.etc ? game;
     };
+
+  # den only imports Home Manager into the guest and forwards the user's home;
+  # everything else is nook's guest integration. So a den-built guest's Home
+  # Manager must equal plain nook's, down to the generation.
+  den-same-as-nook =
+    let
+      denGuest =
+        flake.nixosConfigurations.twin.config.home-manager.users.frank.programs.nook.sandboxes.hm-twin._container;
+      plainGuest = plainTwin.home-manager.users.frank.programs.nook.sandboxes.hm-twin._container;
+      homeManagerOf =
+        g:
+        let
+          unit = g.systemd.services."home-manager-frank";
+          home = g.home-manager.users.frank;
+        in
+        {
+          inherit (g.home-manager) useGlobalPkgs useUserPackages;
+          profileName = g.home-manager.extraSpecialArgs.profileName;
+          inherit (home.home)
+            username
+            homeDirectory
+            stateVersion
+            activationGenerateGcRoot
+            ;
+          startServices = home.systemd.user.startServices;
+          generation = home.home.activationPackage.outPath;
+          unit = {
+            inherit (unit)
+              before
+              after
+              requires
+              wantedBy
+              ;
+            inherit (unit.serviceConfig) ExecStart ExecStartPre ExecStartPost;
+          };
+        };
+      denHM = homeManagerOf denGuest;
+      plainHM = homeManagerOf plainGuest;
+    in
+    expect "same-as-nook" (
+      lib.mapAttrs (name: value: value == plainHM.${name}) denHM
+      // {
+        home-file = denGuest.home-manager.users.frank.home.file ? twin;
+      }
+    );
 
   den-arch = expect "arch" {
     guest-system =
