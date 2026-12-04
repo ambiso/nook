@@ -1,0 +1,227 @@
+# Sandboxes as den entities: builds each sandbox's guest host from its owner,
+# hands the guest system to nook, and adds nook only where sandboxes exist.
+{ self }:
+{
+  den,
+  lib,
+  options,
+  ...
+}:
+let
+  # den's own host type, applied to a declaration we build here. The guests
+  # can't be written into `den.hosts` itself: their system and user come from
+  # the hosts in `den.hosts`, so that would be a definition of `den.hosts` that
+  # reads `den.hosts`. (Nor should they be: a sandbox doesn't add a host.)
+  #
+  # Maintenance: den doesn't export the host type, so it is read from the
+  # `den.hosts` option's `apply`. A den update that changes that option breaks
+  # here first.
+  hostsApply = (options.den.type.getSubOptions [ ]).hosts.apply;
+
+  sandboxType = den.lib.schema.mkInstanceType { } den.schema.sandbox;
+
+  # den's aspect lookup, under the `nook:` prefix: every candidate that exists,
+  # composed through `includes` (den.lib's own helper isn't exported).
+  lookupAspects =
+    label: candidates:
+    let
+      present = builtins.filter (n: den.aspects ? ${n}) (lib.unique candidates);
+    in
+    if builtins.length present == 1 then
+      den.aspects.${builtins.head present}
+    else
+      {
+        name = "<${label}>";
+        includes = map (n: den.aspects.${n}) present;
+      };
+
+  # The guest of sandbox `name` owned by `ownerUser` on `system`: a den host
+  # whose only user is the owner. Aspects follow den's rules for hosts and
+  # users, with a `nook:` prefix, so they never mix with the real ones:
+  #   guest system  den.aspects."nook:<sandbox>"
+  #   guest user    den.aspects."nook:<owner>@<sandbox>", den.aspects."nook:<owner>",
+  #                 and den.aspects."nook:<sandbox>".<owner>
+  mkGuest =
+    {
+      system,
+      ownerUser,
+      ownerHost,
+      name,
+      declaration,
+    }:
+    let
+      inherit (ownerUser) userName;
+      sandbox =
+        sandboxType.merge
+          [ "sandboxes" name ]
+          [
+            {
+              file = "<nook sandbox ${name}>";
+              value = { inherit ownerUser ownerHost; };
+            }
+          ];
+      declared = removeAttrs declaration [ "aspect" ];
+      guestAspect =
+        if declaration.aspect != null then
+          declaration.aspect
+        else if den.aspects ? "nook:${name}" then
+          den.aspects."nook:${name}"
+        else
+          lib.warn "nook: den.aspects.\"nook:${name}\" not defined, sandbox `${name}` gets an empty aspect" {
+            name = "<nook:${name}>";
+            includes = [ ];
+          };
+      # As den does for `den.aspects.<host>.<user>`: a key of the sandbox's
+      # aspect named after the owner, unless it is forwarded from `provides`.
+      forwarded = lib.genAttrs (guestAspect.__providesForwarded or [ ]) (_: true);
+      nested = lib.optional (
+        builtins.isAttrs guestAspect && guestAspect ? ${userName} && !(forwarded ? ${userName})
+      ) guestAspect.${userName};
+      userAspect =
+        let
+          base = lookupAspects "nook:${userName}@${name}" [
+            "nook:${userName}@${name}"
+            "nook:${userName}"
+          ];
+        in
+        if nested == [ ] then
+          base
+        else
+          {
+            name = "<nook:${userName}+nook:${name}.${userName}>";
+            includes = [ base ] ++ nested;
+          };
+    in
+    if builtins.match "[a-z0-9][a-z0-9-]{0,23}" name == null then
+      throw "nook: sandbox name `${name}` must be 1-24 lowercase letters, digits or hyphens, starting with a letter or digit"
+    else
+      (hostsApply {
+        ${system}.${name} = declared // {
+          aspect = guestAspect;
+          # nspawn names the guest `<sandbox>-<instance>` when it starts.
+          hostName = "";
+          intoAttr = [ ];
+          inherit sandbox;
+          users.${userName} = {
+            classes = [
+              "user"
+              "homeManager"
+            ];
+            aspect = userAspect;
+          };
+        };
+      }).${system}.${name};
+
+  # The owner's side: nook itself and one programs.nook.sandboxes entry per
+  # sandbox, with the guest system and the guest's `nook` class content.
+  ownerAspect =
+    {
+      system,
+      ownerUser,
+      ownerHost,
+      sandboxes,
+      standalone,
+    }:
+    {
+      name = "<nook:owner:${ownerUser.userName}>";
+      homeManager =
+        {
+          config,
+          osConfig ? null,
+          ...
+        }:
+        {
+          # On a NixOS host, nook's NixOS module adds the Home Manager module.
+          imports = lib.optional standalone self.homeManagerModules.default;
+          programs.nook = {
+            enable = true;
+            hostIntegration.enable = lib.mkIf standalone (lib.mkDefault (osConfig == null));
+            sandboxes = lib.mapAttrs (
+              name: declaration:
+              let
+                guest = mkGuest {
+                  inherit
+                    system
+                    ownerUser
+                    ownerHost
+                    name
+                    declaration
+                    ;
+                };
+              in
+              {
+                imports = [ (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; })) ];
+                _module.args.ownerConfig = config;
+                # den's Home Manager battery configures the guest user's home
+                # inside the guest system.
+                homeManager = true;
+                nixosModules = [ guest.mainModule ];
+              }
+            ) sandboxes;
+          };
+        };
+    };
+in
+{
+  # Real host: nook's NixOS module, once any of its users owns a sandbox.
+  den.policies.nook-host =
+    { host, ... }:
+    lib.optional (lib.any (user: user.sandboxes != { }) (lib.attrValues host.users)) (
+      if host.class != "nixos" then
+        throw "nook: host `${host.name}` has users with sandboxes, but nook needs NixOS (class is `${host.class}`)"
+      else
+        den.lib.policy.include {
+          name = "<nook:host>";
+          nixos.imports = [ self.nixosModules.default ];
+        }
+    );
+
+  # Guest system: every sandbox gets `den.schema.sandbox.includes`. Whether the
+  # guest user may change the guest system (`den.batteries.user-aspects`) is the
+  # sandbox's own choice, as on a real host.
+  den.policies.nook-guest =
+    { host, ... }:
+    lib.optionals host.isSandbox (map den.lib.policy.include den.schema.sandbox.includes);
+
+  # A user on a real host who owns sandboxes.
+  den.policies.nook-user =
+    {
+      host,
+      user,
+      home ? null,
+      ...
+    }:
+    lib.optional (home == null && !host.isSandbox && user.sandboxes != { }) (
+      if !(lib.elem "homeManager" user.classes) then
+        throw "nook: user `${user.name}` on `${host.name}` has sandboxes, but nook needs Home Manager: add \"homeManager\" to its classes"
+      else
+        den.lib.policy.include (ownerAspect {
+          inherit (host) system;
+          inherit (user) sandboxes;
+          ownerUser = user;
+          ownerHost = host;
+          standalone = false;
+        })
+    );
+
+  # A standalone home that owns sandboxes.
+  den.policies.nook-home =
+    { home, ... }:
+    lib.optional (home.sandboxes != { }) (
+      den.lib.policy.include (ownerAspect {
+        inherit (home) system sandboxes;
+        # den's bindings for the home: its user, and the host its name
+        # (`user@host`) refers to, if any.
+        ownerUser = home.user;
+        ownerHost = home.host;
+        standalone = true;
+      })
+    );
+
+  den.schema.host.includes = [
+    den.policies.nook-host
+    den.policies.nook-guest
+  ];
+  den.schema.user.includes = [ den.policies.nook-user ];
+  den.schema.home.includes = [ den.policies.nook-home ];
+}

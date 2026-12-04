@@ -239,7 +239,7 @@ let
         "--udp-ns"
         "none"
       ];
-      homeManagerEnabled = cfg.homeManagerModules != [ ];
+      homeManagerEnabled = cfg.homeManager;
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
       guestUtils = import "${pkgs.path}/nixos/lib/utils.nix" {
@@ -809,6 +809,18 @@ let
             Home Manager configuration activated once per successful generation
             in each instance home. Use systemd user services for work needed on
             every boot.
+          '';
+        };
+        homeManager = lib.mkOption {
+          type = types.bool;
+          default = config.homeManagerModules != [ ];
+          defaultText = lib.literalExpression "config.homeManagerModules != [ ]";
+          description = ''
+            Fold Home Manager into the guest system and run its activation
+            behind the guest user manager. On by default when
+            homeManagerModules is set. Integrations that configure
+            `home-manager.users.<user>` through nixosModules (such as the den
+            module) turn it on themselves.
           '';
         };
         persistent = lib.mkOption {

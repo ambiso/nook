@@ -1,0 +1,302 @@
+# Checks for the den module: a small den fleet evaluated with nook's den input.
+# Evaluation only; each check is a derivation that exists if its assertions
+# hold.
+{
+  self,
+  nixpkgs,
+  home-manager,
+  den,
+  pkgs,
+}:
+let
+  inherit (nixpkgs) lib;
+
+  fixture =
+    { den, ... }:
+    {
+      # The guest's state versions and the owners' homes.
+      # Users change a host only where it admits them (den #694), as in a
+      # current den config.
+      den.migrations.user-host-content.acknowledged = true;
+
+      den.aspects.base = {
+        nixos.system.stateVersion = "26.05";
+        homeManager.home.stateVersion = "26.05";
+      };
+      den.schema.host.includes = [ den.aspects.base ];
+      den.schema.user.includes = [
+        den.aspects.base
+        den.batteries.define-user
+      ];
+      den.schema.home.includes = [
+        den.aspects.base
+        den.batteries.define-user
+      ];
+
+      den.hosts.x86_64-linux.my-host.users.alice = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+        sandboxes.dev.aspect = den.aspects.devbox;
+      };
+      # The same sandbox on another architecture, declared nowhere else.
+      den.hosts.aarch64-linux.pi.users.alice = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+      };
+      # No sandboxes: no nook.
+      den.hosts.x86_64-linux.plain.users.bob.classes = [ "homeManager" ];
+      den.homes.x86_64-linux.carol.sandboxes.steam = { };
+      den.homes.x86_64-linux.dave = { };
+
+      # The owner's own aspect must not reach the guest.
+      den.aspects.alice.homeManager.home.file.owner-only.text = "owner";
+
+      # alice's additions to every sandbox she owns.
+      den.aspects."nook:alice".homeManager.home.file.alice-all.text = "alice";
+      # Unprefixed names are den's hosts and users, never sandboxes.
+      den.aspects.steam.nixos.environment.etc.plain-steam.text = "plain";
+      den.aspects."alice@steam".homeManager.home.file.plain-alice-steam.text = "plain";
+
+      # alice's additions to her steam sandboxes, wherever they run.
+      den.aspects."nook:alice@steam" = {
+        homeManager.home.file.alice-steam.text = "alice";
+        nixos.environment.etc.alice-steam.text = "alice";
+      };
+
+      den.aspects."nook:steam" = {
+        # erin's part of steam, nested as den does for `den.aspects.<host>.<user>`.
+        erin.homeManager.home.file.erin-steam.text = "erin";
+        nixos =
+          { host, ... }:
+          {
+            environment.etc.is-sandbox.text = lib.boolToString host.isSandbox;
+          };
+        includes = [
+          (
+            { sandbox, ... }:
+            {
+              nixos.environment.etc.sandbox-name.text = sandbox.name;
+            }
+          )
+          den.aspects.steam-owner
+          # Reusable for any owner: admit whoever the guest user is.
+          den.batteries.user-aspects
+        ];
+        provides.to-users.includes = [ den.aspects.game ];
+      };
+      den.aspects.game = {
+        homeManager.home.file.game.text = "game";
+        # den's `user` class: the guest account's packages.
+        user =
+          { pkgs, ... }:
+          {
+            packages = [ pkgs.hello ];
+          };
+        # Its host part lands on the guest of a sandbox that fans it out.
+        nixos.environment.etc.game.text = "from-user";
+        nook.startX = true;
+      };
+      # dev doesn't admit its user: alice@dev's `nixos` stays out, but
+      # what dev itself fans out still lands (the sandbox drew that edge).
+      den.aspects.devbox.provides.to-users.includes = [ den.aspects.game ];
+      den.aspects."nook:alice@dev" = {
+        homeManager.home.file.alice-dev.text = "alice";
+        nixos.environment.etc.alice-dev.text = "alice";
+      };
+      den.aspects.devbox.nook =
+        { ownerConfig, ... }:
+        {
+          environment.OWNER_HOME = ownerConfig.home.homeDirectory;
+        };
+
+      # The real owner, read in the sandbox: a value, and an include that
+      # depends on it.
+      den.aspects.steam-owner.includes = [
+        (
+          { sandbox, ... }:
+          {
+            nixos.environment.etc.owner.text = "${sandbox.ownerUser.userName}@${
+              if sandbox.ownerHost == null then "none" else sandbox.ownerHost.name
+            }";
+          }
+        )
+        (
+          { sandbox, ... }:
+          lib.optionalAttrs ((sandbox.ownerHost.system or null) == "aarch64-linux") {
+            includes = [ den.aspects.arm-owner ];
+          }
+        )
+      ];
+      den.aspects.arm-owner.nixos.environment.etc.arm-owner.text = "yes";
+
+      den.schema.sandbox.includes = [ den.aspects.every-sandbox ];
+      den.aspects.every-sandbox.nook =
+        { pkgs, lib, ... }:
+        {
+          podman = true;
+          shell = lib.mkDefault pkgs.bashInteractive;
+        };
+
+      # nook's own programs.nook.defaults, set in the owner's home, reaches
+      # every sandbox of that home. A second owner on my-host tells the scopes
+      # apart.
+      den.hosts.x86_64-linux.my-host.users.erin = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+      };
+      # Every user's sandboxes on my-host: the host fans the defaults out.
+      den.aspects.my-host.provides.to-users.includes = [ den.aspects.my-host-sandboxes ];
+      den.aspects.my-host-sandboxes.homeManager.programs.nook.defaults.devices = [ "/dev/my-host" ];
+      # alice's sandboxes on my-host only.
+      den.aspects.my-host.alice.includes = [ den.aspects.alice-on-my-host ];
+      den.aspects.alice-on-my-host.homeManager.programs.nook.defaults.dnsSearch = [ "alice.my-host" ];
+      # alice's sandboxes on every host.
+      den.aspects.alice.homeManager.programs.nook.defaults.environment.OWNER = "alice";
+    };
+
+  flake =
+    (lib.evalModules {
+      specialArgs.inputs = {
+        inherit nixpkgs home-manager den;
+      };
+      modules = [
+        den.flakeModule
+        self.flakeModules.den
+        fixture
+      ];
+    }).config.flake;
+
+  myHost = flake.nixosConfigurations.my-host.config;
+  pi = flake.nixosConfigurations.pi.config;
+  plain = flake.nixosConfigurations.plain.config;
+  carol = flake.homeConfigurations.carol.config;
+  dave = flake.homeConfigurations.dave.config;
+
+  myHostSandboxes = myHost.home-manager.users.alice.programs.nook.sandboxes;
+  steam = myHostSandboxes.steam;
+  guest = steam._container;
+  guestHome = guest.home-manager.users.alice;
+
+  expect =
+    name: cases:
+    let
+      failed = lib.filterAttrs (_: ok: !ok) cases;
+    in
+    if failed == { } then
+      pkgs.runCommand "den-${name}" { } "touch $out"
+    else
+      throw "nook den check ${name} failed: ${lib.concatStringsSep ", " (lib.attrNames failed)}";
+in
+{
+  den-host = expect "host" {
+    sandboxes-declared =
+      lib.attrNames myHostSandboxes == [
+        "dev"
+        "steam"
+      ];
+    nook-units = myHost.systemd.services ? "sandbox-ualice-steam@";
+    no-nook-without-sandboxes =
+      !(plain.home-manager.users.bob ? programs.nook)
+      || !plain.home-manager.users.bob.programs.nook.enable;
+    no-units-without-sandboxes =
+      !(lib.any (lib.hasPrefix "sandbox-") (lib.attrNames plain.systemd.services));
+  };
+
+  den-guest = expect "guest" {
+    owner-user = guest.users.users ? alice;
+    hostname-from-nspawn = guest.networking.hostName == "";
+    is-sandbox-flag = guest.environment.etc.is-sandbox.text == "true";
+    sandbox-binding = guest.environment.etc.sandbox-name.text == "steam";
+    fanned-out-host-part = guest.environment.etc.game.text == "from-user";
+    guest-home = guestHome.home.file.game.text == "game";
+    guest-user-packages = lib.elem pkgs.hello guest.users.users.alice.packages;
+    owner-aspect-on-real-host = myHost.home-manager.users.alice.home.file ? owner-only;
+    owner-aspect-stays-out = !(guestHome.home.file ? owner-only);
+    profile-evaluates = steam._profile ? drvPath && builtins.isString steam._profile.drvPath;
+    real-host-is-not-sandbox = !(myHost.environment.etc ? is-sandbox);
+  };
+
+  den-nook-class = expect "nook-class" {
+    from-user-side = steam.startX;
+    from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
+    home-manager-folded = steam.homeManager;
+    module-args = steam.shell == pkgs.bashInteractive;
+    owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
+  };
+
+  den-defaults =
+    let
+      erinSteam = myHost.home-manager.users.erin.programs.nook.sandboxes.steam;
+      piSteam = pi.home-manager.users.alice.programs.nook.sandboxes.steam;
+      hasHostDevice = s: lib.elem "/dev/my-host" s.devices;
+      hasUserOnHostDomain = s: lib.elem "alice.my-host" s.dnsSearch;
+      hasOwnerVariable = s: (s.environment.OWNER or null) == "alice";
+    in
+    expect "defaults" {
+      host-all-users =
+        hasHostDevice steam && hasHostDevice myHostSandboxes.dev && hasHostDevice erinSteam;
+      host-not-elsewhere = !(hasHostDevice piSteam);
+      user-on-host = hasUserOnHostDomain steam && hasUserOnHostDomain myHostSandboxes.dev;
+      user-on-host-not-other-users = !(hasUserOnHostDomain erinSteam);
+      user-on-host-not-elsewhere = !(hasUserOnHostDomain piSteam);
+      user-everywhere = hasOwnerVariable steam && hasOwnerVariable piSteam;
+      user-not-other-users = !(hasOwnerVariable erinSteam);
+      merges-with-nook-class =
+        steam.startX && myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
+    };
+
+  den-owner =
+    let
+      guestOf = sandboxes: sandboxes.steam._container.environment.etc;
+      myHostAlice = guestOf myHostSandboxes;
+      myHostErin = guestOf myHost.home-manager.users.erin.programs.nook.sandboxes;
+      piAlice = guestOf pi.home-manager.users.alice.programs.nook.sandboxes;
+      carolHome = guestOf carol.programs.nook.sandboxes;
+    in
+    expect "owner" {
+      owner-on-my-host = myHostAlice.owner.text == "alice@my-host";
+      other-owner-on-my-host = myHostErin.owner.text == "erin@my-host";
+      owner-on-pi = piAlice.owner.text == "alice@pi";
+      standalone-home = carolHome.owner.text == "carol@none";
+      include-by-owner-host = piAlice ? arm-owner && !(myHostAlice ? arm-owner);
+    };
+
+  den-guest-user =
+    let
+      erinSteam = myHost.home-manager.users.erin.programs.nook.sandboxes.steam._container;
+      piSteam = pi.home-manager.users.alice.programs.nook.sandboxes.steam._container;
+      dev = myHostSandboxes.dev._container;
+    in
+    expect "guest-user" {
+      owner-at-sandbox-home = guestHome.home.file ? alice-steam;
+      owner-at-sandbox-system = guest.environment.etc ? alice-steam;
+      owner-at-sandbox-on-every-host = piSteam.home-manager.users.alice.home.file ? alice-steam;
+      not-other-owners = !(erinSteam.home-manager.users.erin.home.file ? alice-steam);
+      not-other-sandboxes = !(dev.home-manager.users.alice.home.file ? alice-steam);
+      owner-in-every-sandbox = lib.all (g: g.home-manager.users.alice.home.file ? alice-all) [
+        guest
+        dev
+        piSteam
+      ];
+      owner-not-other-owners = !(erinSteam.home-manager.users.erin.home.file ? alice-all);
+      nested-owner = erinSteam.home-manager.users.erin.home.file ? erin-steam;
+      nested-not-other-owners = !(guestHome.home.file ? erin-steam);
+      plain-host-name-ignored = !(guest.environment.etc ? plain-steam);
+      plain-user-at-host-ignored = !(guestHome.home.file ? plain-alice-steam);
+      not-admitted-home-still-lands = dev.home-manager.users.alice.home.file ? alice-dev;
+      not-admitted-system-stays-out = !(dev.environment.etc ? alice-dev);
+      fan-out-system-lands-without-admission = dev.environment.etc ? game;
+    };
+
+  den-arch = expect "arch" {
+    guest-system =
+      pi.home-manager.users.alice.programs.nook.sandboxes.steam._container.system.build.toplevel.system
+      == "aarch64-linux";
+  };
+
+  den-home = expect "home" {
+    sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];
+    host-integration = carol.programs.nook.hostIntegration.enable;
+    no-nook-without-sandboxes = !(dave ? programs.nook);
+  };
+}
