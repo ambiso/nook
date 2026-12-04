@@ -9,6 +9,23 @@ let
       # Everything else a host declaration takes (settings, host options added
       # through den.schema.host.imports, ...) is passed to the guest host.
       freeformType = lib.types.attrsOf lib.types.anything;
+      options.userClasses = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [
+          "user"
+          "homeManager"
+        ];
+        description = ''
+          The classes of the guest's only user, the owner, as for a den user.
+          With "homeManager" (the default), den configures the guest user's
+          home and nook folds Home Manager into the guest
+          (programs.nook.sandboxes.<name>.homeManager). Without it, the guest
+          has no Home Manager, as in plain nook without homeManagerModules.
+          On by default: an owner already uses Home Manager (nook needs it),
+          so the aspects a sandbox reuses likely carry homeManager content.
+        '';
+        example = [ "user" ];
+      };
       options.aspect = lib.mkOption {
         type = lib.types.nullOr lib.types.raw;
         default = null;

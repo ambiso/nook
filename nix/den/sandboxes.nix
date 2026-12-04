@@ -60,7 +60,10 @@ let
               value = { inherit ownerUser ownerHost; };
             }
           ];
-      declared = removeAttrs declaration [ "aspect" ];
+      declared = removeAttrs declaration [
+        "aspect"
+        "userClasses"
+      ];
       guestAspect =
         if declaration.aspect != null then
           declaration.aspect
@@ -102,11 +105,10 @@ let
           hostName = "";
           intoAttr = [ ];
           inherit sandbox;
+          # The owner, with the sandbox's `userClasses` and den's lookup of
+          # its aspects.
           users.${userName} = {
-            classes = [
-              "user"
-              "homeManager"
-            ];
+            classes = declaration.userClasses;
             aspect = userAspect;
           };
         };
@@ -152,9 +154,11 @@ let
               {
                 imports = [ (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; })) ];
                 _module.args.ownerConfig = config;
-                # den's Home Manager battery configures the guest user's home
-                # inside the guest system.
-                homeManager = true;
+                # With the guest user's `homeManager` class, den's Home Manager
+                # battery configures its home inside the guest system, and
+                # nook folds Home Manager into the guest. Without it, the
+                # guest has no Home Manager, as in plain nook.
+                homeManager = lib.elem "homeManager" declaration.userClasses;
                 nixosModules = [ guest.mainModule ];
               }
             ) sandboxes;

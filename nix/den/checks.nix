@@ -33,10 +33,14 @@ let
         den.batteries.define-user
       ];
 
+      # Guests have Home Manager by default (the guest user's `homeManager`
+      # class); `tiny` opts out.
       den.hosts.x86_64-linux.my-host.users.alice = {
         classes = [ "homeManager" ];
         sandboxes.steam = { };
         sandboxes.dev.aspect = den.aspects.devbox;
+        # No Home Manager in this guest.
+        sandboxes.tiny.userClasses = [ "user" ];
       };
       # The same sandbox on another architecture, declared nowhere else.
       den.hosts.aarch64-linux.pi.users.alice = {
@@ -59,6 +63,17 @@ let
           homeManager.home.file.twin.text = "twin";
         }
       ];
+
+      # Without the class, the guest user's home content is dropped, as for a
+      # den user without Home Manager; the guest system is unaffected.
+      den.aspects."nook:tiny" = {
+        nixos.environment.etc.tiny.text = "tiny";
+        provides.to-users.includes = [
+          {
+            homeManager.home.file.tiny.text = "tiny";
+          }
+        ];
+      };
 
       # The owner's own aspect must not reach the guest.
       den.aspects.alice.homeManager.home.file.owner-only.text = "owner";
@@ -236,6 +251,7 @@ in
       lib.attrNames myHostSandboxes == [
         "dev"
         "steam"
+        "tiny"
       ];
     nook-units = myHost.systemd.services ? "sandbox-ualice-steam@";
     no-nook-without-sandboxes =
@@ -375,6 +391,23 @@ in
         home-file = denGuest.home-manager.users.frank.home.file ? twin;
       }
     );
+
+  # A sandbox can leave Home Manager out (`userClasses = [ "user" ]`), as plain
+  # nook does without homeManagerModules.
+  den-no-home-manager =
+    let
+      tiny = myHostSandboxes.tiny;
+      tinyGuest = tiny._container;
+    in
+    expect "no-home-manager" {
+      nook-switch-off = !tiny.homeManager;
+      no-home-manager-in-guest = !(tinyGuest ? home-manager);
+      no-home-manager-unit = !(tinyGuest.systemd.services ? "home-manager-alice");
+      guest-system = tinyGuest.environment.etc.tiny.text == "tiny";
+      guest-account = tinyGuest.users.users ? alice;
+      opted-in-sandbox-has-it = steam.homeManager && guest ? home-manager;
+      profile-evaluates = builtins.isString tiny._profile.drvPath;
+    };
 
   den-arch = expect "arch" {
     guest-system =

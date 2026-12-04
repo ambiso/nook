@@ -48,6 +48,7 @@ den.hosts.x86_64-linux.laptop.users.alice = {
   classes = [ "homeManager" ];
   sandboxes.steam = { };
   sandboxes.dev = { };
+  sandboxes.tiny.userClasses = [ "user" ];   # no Home Manager in this guest
 };
 
 # standalone Home Manager (Arch etc.): nook's Home Manager module and
@@ -55,6 +56,13 @@ den.hosts.x86_64-linux.laptop.users.alice = {
 den.homes.x86_64-linux.alice.sandboxes.steam = { };
 ```
 
+- `userClasses` are the classes of the guest's only user, the owner, as for
+  any den user. The default, `[ "user" "homeManager" ]`, gives the guest user a
+  Home Manager home. It is on by default because an owner already uses Home
+  Manager (nook needs it), so the aspects a sandbox reuses likely carry
+  `homeManager` content. With `[ "user" ]`, the guest has no Home Manager at all,
+  like plain nook without `homeManagerModules`, and `homeManager` content for
+  the guest user is dropped.
 - A user or home without sandboxes gets nothing from nook. No host includes a
   nook aspect.
 - The same sandbox works on x86_64 and aarch64 hosts: the guest uses the
@@ -275,8 +283,9 @@ den.aspects.audio.includes = [
 - the guest user's name, and the guest's system, from the owner
 - an empty `networking.hostName`, so nspawn names the guest
   `<sandbox>-<instance>`
-- the guest user's `homeManager` and `user` classes, with den's Home Manager
-  integration folded into the guest (`programs.nook.sandboxes.<name>.homeManager`)
+- nook's `homeManager` switch (`programs.nook.sandboxes.<name>.homeManager`),
+  from `userClasses`: with `"homeManager"` (the default), den's Home Manager
+  integration is folded into the guest
 
 ## Sandboxes don't add hosts
 
