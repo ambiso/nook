@@ -159,7 +159,22 @@ let
                 # nook folds Home Manager into the guest. Without it, the
                 # guest has no Home Manager, as in plain nook.
                 homeManager = lib.elem "homeManager" declaration.userClasses;
-                nixosModules = [ guest.mainModule ];
+                nixosModules = [
+                  guest.mainModule
+                  # The guest account is the owner's: same home, whatever a
+                  # guest user aspect (like den.batteries.define-user,
+                  # which assumes /home/<name>) says.
+                  (
+                    { lib, ... }:
+                    {
+                      users.users.${ownerUser.userName}.home = lib.mkForce config.home.homeDirectory;
+                    }
+                    // lib.optionalAttrs (lib.elem "homeManager" declaration.userClasses) {
+                      home-manager.users.${ownerUser.userName}.home.homeDirectory =
+                        lib.mkForce config.home.homeDirectory;
+                    }
+                  )
+                ];
               }
             ) sandboxes;
           };

@@ -179,6 +179,17 @@ let
       den.aspects.alice-on-my-host.homeManager.programs.nook.defaults.dnsSearch = [ "alice.my-host" ];
       # alice's sandboxes on every host.
       den.aspects.alice.homeManager.programs.nook.defaults.environment.OWNER = "alice";
+
+      # An owner whose home isn't /home/<name>: the guest account and its
+      # home follow the owner, not define-user's default.
+      den.hosts.x86_64-linux.srv.users.hana = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+      };
+      den.aspects.srv.nixos.users.users.hana.home = lib.mkForce "/srv/hana";
+      den.aspects.hana = {
+        homeManager.home.homeDirectory = lib.mkForce "/srv/hana";
+      };
     };
 
   # The `hm-twin` sandbox of the fixture, written for plain nook: the same
@@ -416,6 +427,17 @@ in
       pi.home-manager.users.alice.programs.nook.sandboxes.steam._container.system.build.toplevel.system
       == "aarch64-linux";
   };
+
+  den-owner-home =
+    let
+      srv = flake.nixosConfigurations.srv.config;
+      srvGuest = srv.home-manager.users.hana.programs.nook.sandboxes.steam._container;
+    in
+    expect "owner-home" {
+      owner = srv.users.users.hana.home == "/srv/hana";
+      guest-account = srvGuest.users.users.hana.home == "/srv/hana";
+      guest-home = srvGuest.home-manager.users.hana.home.homeDirectory == "/srv/hana";
+    };
 
   den-home = expect "home" {
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];

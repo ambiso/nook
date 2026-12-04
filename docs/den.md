@@ -288,6 +288,9 @@ den.aspects.audio.includes = [
 - nook's `homeManager` switch (`programs.nook.sandboxes.<name>.homeManager`),
   from `userClasses`: with `"homeManager"` (the default), den's Home Manager
   integration is folded into the guest
+- the guest account's home directory (and its Home Manager `homeDirectory`):
+  the owner's, forced, so a guest user aspect like `den.batteries.define-user`
+  (which assumes `/home/<name>`) can't move it
 
 ## Sandboxes don't add hosts
 
