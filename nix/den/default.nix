@@ -4,9 +4,10 @@
 #
 #   imports = [ inputs.den.flakeModule inputs.nook.flakeModules.den ];
 #
-# The nook flake has no den input. This module reads den through the `den`
-# module argument that den's flakeModule provides, so flakes without den never
-# evaluate it. See docs/den.md.
+# It reads den through the `den` module argument that den's flakeModule
+# provides, not through nook's own `den` input (which only the checks use),
+# so it follows the den of the flake that imports it, and flakes without den
+# never evaluate it. See docs/den.md.
 { self }:
 {
   imports = [
