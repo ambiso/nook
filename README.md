@@ -236,6 +236,21 @@ modules once per successful generation in each instance's home. Guest modules
 receive the profile's name as `profileName`; their `name` argument is Home
 Manager's own and holds the guest username.
 
+Sandboxes use the host user's `pkgs`. A sandbox can add nixpkgs overlays of its
+own, which reach its guest system, its Home Manager configuration, and the
+`pkgs` of its own modules (so `packages` can use them), but not the host:
+
+```nix
+programs.nook.sandboxes.dev = { pkgs, ... }: {
+  overlays = [ (final: prev: { my-tool = prev.callPackage ./my-tool.nix { }; }) ];
+  packages = [ pkgs.my-tool ];
+};
+```
+
+Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
+evaluated per sandbox and may differ from the host's in the store; a sandbox
+without overlays shares the host's `pkgs` as before.
+
 Nix-enabled sandboxes can read the host's retained build logs by default:
 
 ```nix

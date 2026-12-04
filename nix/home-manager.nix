@@ -144,7 +144,8 @@ let
     };
   };
   profileType = types.submoduleWith {
-    specialArgs = { inherit pkgs; };
+    # `pkgs` is a module argument, set by profileModule: the owner's pkgs,
+    # with the sandbox's `overlays` applied.
     # Apply shared modules within each profile's module evaluation, so defaults,
     # imports and overrides have the same semantics as other NixOS/HM options.
     modules = [
@@ -240,6 +241,12 @@ let
         "none"
       ];
       homeManagerEnabled = cfg.homeManager;
+      # The owner's pkgs with this sandbox's overlays, for the guest system
+      # (and its Home Manager) and the sandbox's own modules. Without
+      # overlays it is the owner's pkgs itself, so nothing is evaluated twice.
+      # nook's own helpers keep using the owner's pkgs.
+      sandboxPkgs =
+        if cfg.overlays == [ ] then pkgs else pkgs.extend (lib.composeManyExtensions cfg.overlays);
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
       guestUtils = import "${pkgs.path}/nixos/lib/utils.nix" {
@@ -594,7 +601,7 @@ let
           '';
       container =
         (import "${pkgs.path}/nixos/lib/eval-config.nix" {
-          inherit pkgs;
+          pkgs = sandboxPkgs;
           system = pkgs.stdenv.hostPlatform.system;
           specialArgs = {
             inherit
@@ -796,6 +803,25 @@ let
         packages = lib.mkOption {
           type = types.listOf types.package;
           default = [ ];
+        };
+        overlays = lib.mkOption {
+          type = types.listOf (
+            lib.mkOptionType {
+              name = "nixpkgs-overlay";
+              description = "nixpkgs overlay";
+              check = lib.isFunction;
+              merge = lib.mergeOneOption;
+            }
+          );
+          default = [ ];
+          example = lib.literalExpression "[ (final: prev: { hello = prev.hello.override { }; }) ]";
+          description = ''
+            nixpkgs overlays for this sandbox, applied on top of the owner's
+            pkgs. They reach the guest system (and its Home Manager) and the
+            `pkgs` argument of this sandbox's modules, so `packages` can use
+            them. The owner's own pkgs are unchanged. Set
+            `programs.nook.defaults.overlays` for every sandbox.
+          '';
         };
         nixosModules = lib.mkOption {
           type = types.listOf types.deferredModule;
@@ -1084,6 +1110,7 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
+        _module.args.pkgs = sandboxPkgs;
         _profile = profile;
         _container = container;
         _appData = appData;
