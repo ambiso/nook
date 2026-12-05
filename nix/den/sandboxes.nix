@@ -119,55 +119,6 @@ let
         };
       }).${system}.${name};
 
-  # An owner's guests, by sandbox name.
-  guestsFor =
-    {
-      system,
-      ownerUser,
-      ownerHost,
-      sandboxes,
-    }:
-    lib.mapAttrs (
-      name: declaration:
-      mkGuest {
-        inherit
-          system
-          ownerUser
-          ownerHost
-          name
-          declaration
-          ;
-      }
-    ) sandboxes;
-
-  # The guests of the owner a policy's context names: `host` and `user`, or a
-  # standalone `home`. A guest system (or a home bound to a host, refused in
-  # nook-home) has none.
-  guestsOf =
-    ctx:
-    if (ctx.home or null) != null then
-      lib.optionalAttrs (ctx.home.host == null) (guestsFor {
-        inherit (ctx.home) system sandboxes;
-        ownerUser = ctx.home.user;
-        ownerHost = null;
-      })
-    else if ctx.host.isSandbox then
-      { }
-    else
-      guestsFor {
-        inherit (ctx.host) system;
-        inherit (ctx.user) sandboxes;
-        ownerUser = ctx.user;
-        ownerHost = ctx.host;
-      };
-
-  # The records a guest's aspects emit for one quirk, from its system and its
-  # user alike, as den resolves them for the guest.
-  guestQuirk =
-    quirk: guest:
-    map (entry: entry.module)
-      (den.lib.aspects.resolve quirk (den.lib.resolveEntity "host" { host = guest; })).imports or [ ];
-
   # The owner's side: nook itself and one programs.nook.sandboxes entry per
   # sandbox, with the guest system and the guest's `nook` class content.
   ownerAspect =
@@ -178,16 +129,6 @@ let
       sandboxes,
       standalone,
     }:
-    let
-      guests = guestsFor {
-        inherit
-          system
-          ownerUser
-          ownerHost
-          sandboxes
-          ;
-      };
-    in
     {
       name = "<nook:owner:${ownerUser.userName}>";
       homeManager =
@@ -205,7 +146,15 @@ let
             sandboxes = lib.mapAttrs (
               name: declaration:
               let
-                guest = guests.${name};
+                guest = mkGuest {
+                  inherit
+                    system
+                    ownerUser
+                    ownerHost
+                    name
+                    declaration
+                    ;
+                };
               in
               {
                 imports = [ (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; })) ];
@@ -237,13 +186,6 @@ let
     };
 in
 {
-  # A sandbox's quirk records, for policies that forward some of them to the
-  # owner (docs/den.md, "What a sandbox needs on its host"). nook forwards
-  # nothing itself:
-  #   den.lib.nook.sandboxQuirks { inherit host user; } "firewall"
-  #   => { steam = [ { udp = [ 50509 ]; } ]; dev = [ ]; }
-  den.lib.nook.sandboxQuirks = ctx: quirk: lib.mapAttrs (_: guestQuirk quirk) (guestsOf ctx);
-
   # Real host: nook's NixOS module, once any of its users owns a sandbox.
   den.policies.nook-host =
     { host, ... }:

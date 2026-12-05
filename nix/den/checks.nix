@@ -25,15 +25,12 @@ let
       };
       den.schema.host.includes = [
         den.aspects.base
-        # sandbox quirks, below
-        den.aspects.quirk-consumers
+        # sandbox options, below
+        den.aspects.sandbox-firewall
       ];
       den.schema.user.includes = [
         den.aspects.base
         den.batteries.define-user
-        # sandbox quirks, below
-        den.policies.sandbox-ports
-        den.policies.expose-ports
       ];
       den.schema.home.includes = [
         den.aspects.base
@@ -97,6 +94,8 @@ let
       den.aspects."nook:alice@steam" = {
         homeManager.home.file.alice-steam.text = "alice";
         nixos.environment.etc.alice-steam.text = "alice";
+        # sandbox options, below
+        nook.ports.udp = [ 6000 ];
       };
 
       den.aspects."nook:steam" = {
@@ -117,6 +116,8 @@ let
           den.aspects.steam-owner
           # Reusable for any owner: admit whoever the guest user is.
           den.batteries.user-aspects
+          # sandbox options, below
+          { nook.ports.udp = [ 50509 ]; }
         ];
         provides.to-users.includes = [ den.aspects.game ];
       };
@@ -165,7 +166,34 @@ let
       ];
       den.aspects.arm-owner.nixos.environment.etc.arm-owner.text = "yes";
 
-      den.schema.sandbox.includes = [ den.aspects.every-sandbox ];
+      den.schema.sandbox.includes = [
+        den.aspects.every-sandbox
+        den.aspects.sandbox-ports
+      ];
+      # docs/den.md's port example: an option every sandbox declares, which
+      # pasta forwards, set by steam (from its own side and its user's) and
+      # read by every host.
+      den.aspects.sandbox-ports.nook =
+        { config, lib, ... }:
+        {
+          options.ports.udp = lib.mkOption {
+            type = lib.types.listOf lib.types.port;
+            default = [ ];
+          };
+          config.networkArgs = lib.concatMap (port: [
+            "--udp-ports"
+            (toString port)
+          ]) config.ports.udp;
+        };
+      den.aspects.sandbox-firewall.nixos =
+        { config, lib, ... }:
+        {
+          networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp or [ ]) (
+            lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
+              lib.attrValues config.home-manager.users
+            )
+          );
+        };
       den.aspects.every-sandbox.nook =
         { pkgs, lib, ... }:
         {
@@ -204,57 +232,6 @@ let
       den.aspects.hana = {
         homeManager.home.homeDirectory = lib.mkForce "/srv/hana";
       };
-
-      # Sandbox quirks: what a sandbox emits stays in it, unless a policy the
-      # user writes forwards it. Here ports, and only vtube's, reach the
-      # owner's scope; den's expose pipe takes them on to the host.
-      den.quirks.firewall.description = "ports";
-      den.quirks.autostart.description = "programs to start";
-      den.hosts.x86_64-linux.lan.users.gina = {
-        classes = [ "homeManager" ];
-        sandboxes.vtube = { };
-        sandboxes.chat = { };
-      };
-      den.homes.x86_64-linux.kim.sandboxes.vtube = { };
-      # Every host, guests included, opens the ports and lists the programs
-      # (in den.schema.host.includes above).
-      den.aspects.quirk-consumers.nixos =
-        { firewall, autostart, ... }:
-        {
-          networking.firewall.allowedUDPPorts = lib.concatMap (f: f.udp or [ ]) firewall;
-          environment.etc.autostart.text = builtins.toJSON autostart;
-        };
-      den.aspects."nook:vtube" = {
-        includes = [ den.batteries.user-aspects ];
-        provides.to-users.includes = [ den.aspects.vtuber ];
-      };
-      # From the guest user's side; the sandbox forwards the port.
-      den.aspects.vtuber = {
-        nook.networkArgs = [
-          "-u"
-          "0.0.0.0/50509"
-        ];
-        firewall.udp = [ 50509 ];
-        autostart.name = "vtuber";
-      };
-      # From the sandbox's own side; not forwarded by the policy below.
-      den.aspects."nook:chat".firewall.udp = [ 6000 ];
-      # The user's policies (in den.schema.user.includes above): vtube's ports
-      # into the owner's scope, and every user's ports up to its host.
-      den.policies.sandbox-ports =
-        { host, user, ... }:
-        lib.imap0 (
-          i: record:
-          den.lib.policy.include {
-            name = "sandbox-port-vtube-${toString i}";
-            firewall = record;
-          }
-        ) ((den.lib.nook.sandboxQuirks { inherit host user; } "firewall").vtube or [ ]);
-      den.policies.expose-ports =
-        { user, ... }:
-        lib.flip lib.const user [
-          (den.lib.policy.pipe.from "firewall" [ den.lib.policy.pipe.expose ])
-        ];
     };
 
   # The `hm-twin` sandbox of the fixture, written for plain nook: the same
@@ -295,7 +272,7 @@ let
       ];
     }).config;
 
-  fleet =
+  flake =
     (lib.evalModules {
       specialArgs.inputs = {
         inherit nixpkgs home-manager den;
@@ -305,8 +282,7 @@ let
         self.flakeModules.den
         fixture
       ];
-    }).config;
-  flake = fleet.flake;
+    }).config.flake;
 
   # A home bound to a declared host, which nook refuses. On its own: the
   # refusal fails the whole fleet's outputs.
@@ -534,37 +510,24 @@ in
       guest-home = srvGuest.home-manager.users.hana.home.homeDirectory == "/srv/hana";
     };
 
-  den-sandbox-quirks =
-    let
-      lan = flake.nixosConfigurations.lan.config;
-      vtubeGuest = lan.home-manager.users.gina.programs.nook.sandboxes.vtube._container;
-      chatGuest = lan.home-manager.users.gina.programs.nook.sandboxes.chat._container;
-      kim = fleet.den.homes.x86_64-linux.kim;
-      lanGina = {
-        host = fleet.den.hosts.x86_64-linux.lan;
-        user = fleet.den.hosts.x86_64-linux.lan.users.gina;
-      };
-    in
-    expect "sandbox-quirks" {
-      forwarded = lib.elem 50509 lan.networking.firewall.allowedUDPPorts;
-      only-trusted-sandbox = !(lib.elem 6000 lan.networking.firewall.allowedUDPPorts);
-      only-forwarded-quirk = lan.environment.etc.autostart.text == "[]";
-      guest-keeps-its-own =
-        lib.elem 50509 vtubeGuest.networking.firewall.allowedUDPPorts
-        && lib.elem 6000 chatGuest.networking.firewall.allowedUDPPorts
-        # readable, though no policy forwards it
-        && (fleet.den.lib.nook.sandboxQuirks lanGina "autostart").vtube == [ { name = "vtuber"; } ];
-      nook-settings =
-        lan.home-manager.users.gina.programs.nook.sandboxes.vtube.networkArgs == [
-          "-u"
-          "0.0.0.0/50509"
-        ];
-      elsewhere-untouched = !(lib.elem 50509 myHost.networking.firewall.allowedUDPPorts);
-      readable-in-a-home =
-        fleet.den.lib.nook.sandboxQuirks { home = kim; } "firewall" == {
-          vtube = [ { udp = [ 50509 ]; } ];
-        };
-    };
+  den-sandbox-options = expect "sandbox-options" {
+    # From the sandbox and its user, merged; and read by the owner's host.
+    merged =
+      lib.sort lib.lessThan steam.ports.udp == [
+        6000
+        50509
+      ];
+    host-reads-them =
+      lib.elem 50509 myHost.networking.firewall.allowedUDPPorts
+      && lib.elem 6000 myHost.networking.firewall.allowedUDPPorts;
+    forwarded =
+      lib.sort lib.lessThan (builtins.filter (arg: arg != "--udp-ports") steam.networkArgs) == [
+        "50509"
+        "6000"
+      ];
+    not-other-hosts = !(lib.elem 50509 plain.networking.firewall.allowedUDPPorts);
+    unset-default = myHostSandboxes.dev.ports.udp == [ ] && myHostSandboxes.dev.networkArgs == [ ];
+  };
 
   den-home = expect "home" {
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];
