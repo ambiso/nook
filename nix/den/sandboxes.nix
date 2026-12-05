@@ -100,12 +100,15 @@ let
     else
       (hostsApply {
         ${system}.${name} = declared // {
-          # The sandbox's aspect, and every sandbox's: plain includes, so
-          # their own includes, batteries and fan-out work as on any host.
-          aspect = {
-            name = "<nook:guest:${name}>";
-            includes = [ guestAspect ] ++ den.schema.sandbox.includes;
-          };
+          # The sandbox's aspect is the guest host's own aspect, so its
+          # excludes reach all of the guest, its user included, as a host
+          # aspect's do. (Wrapped in another aspect, they would reach only its
+          # own subtree.)
+          aspect = guestAspect;
+          # Every sandbox's aspects: the guest host's own includes, which den
+          # resolves like schema includes, so their own includes, batteries
+          # and fan-out work as on any host.
+          includes = (declared.includes or [ ]) ++ den.schema.sandbox.includes;
           # nspawn names the guest `<sandbox>-<instance>` when it starts.
           hostName = "";
           intoAttr = [ ];

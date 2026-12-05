@@ -259,12 +259,17 @@ programs.nook.defaults = { config, lib, ... }: {
 };
 programs.nook.sandboxes.steam.ports.udp = [ 50509 ];
 
-# NixOS: the host opens the ports of alice's sandboxes that have a network.
-networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp) (
-  lib.filter (sandbox: sandbox.network) (
-    lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
-  )
-);
+# NixOS: the host opens the ports of alice's sandboxes that have a network,
+# while nook is on for her.
+networking.firewall.allowedUDPPorts =
+  let
+    nook = config.home-manager.users.alice.programs.nook;
+  in
+  lib.optionals nook.enable (
+    lib.concatMap (sandbox: sandbox.ports.udp) (
+      lib.filter (sandbox: sandbox.network) (lib.attrValues nook.sandboxes)
+    )
+  );
 ```
 
 Definitions from several modules merge by the option's type, as anywhere in

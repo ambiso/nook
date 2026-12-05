@@ -193,8 +193,10 @@ let
         {
           networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp or [ ]) (
             lib.filter (sandbox: sandbox.network) (
-              lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
-                lib.attrValues (config.home-manager.users or { })
+              lib.concatMap (user: lib.attrValues user.programs.nook.sandboxes) (
+                lib.filter (user: user.programs.nook.enable or false) (
+                  lib.attrValues (config.home-manager.users or { })
+                )
               )
             )
           );
@@ -226,6 +228,31 @@ let
       den.aspects.alice-on-my-host.homeManager.programs.nook.defaults.dnsSearch = [ "alice.my-host" ];
       # alice's sandboxes on every host.
       den.aspects.alice.homeManager.programs.nook.defaults.environment.OWNER = "alice";
+
+      # A sandbox's excludes reach its admitted guest user, as a host
+      # aspect's reach its users: `locked` excludes nix-access, which june's
+      # guest user adds; `open`, the same otherwise, keeps it.
+      den.hosts.x86_64-linux.vault.users.june = {
+        classes = [ "homeManager" ];
+        sandboxes.locked = { };
+        sandboxes.open = { };
+      };
+      den.aspects."nook:locked" = {
+        includes = [ den.batteries.user-aspects ];
+        excludes = [ den.aspects.nix-access ];
+      };
+      den.aspects."nook:open".includes = [ den.batteries.user-aspects ];
+      den.aspects."nook:june".includes = [ den.aspects.nix-access ];
+      den.aspects.nix-access.nook = {
+        nix = true;
+        nixBuildLogs = true;
+      };
+      # An owner with nook off: the host opens none of its sandboxes' ports.
+      den.hosts.x86_64-linux.vault.users.kai = {
+        classes = [ "homeManager" ];
+        sandboxes.steam = { };
+      };
+      den.aspects.kai.homeManager.programs.nook.enable = lib.mkForce false;
 
       # An owner whose home isn't /home/<name>: the guest account and its
       # home follow the owner, not define-user's default.
@@ -534,11 +561,24 @@ in
         "6000"
       ];
     not-other-hosts = !(lib.elem 50509 plain.networking.firewall.allowedUDPPorts);
+    # kai's steam has 50509, but kai has nook off.
+    not-with-nook-off =
+      !(lib.elem 50509 flake.nixosConfigurations.vault.config.networking.firewall.allowedUDPPorts);
     unset-default = myHostSandboxes.dev.ports.udp == [ ] && myHostSandboxes.dev.networkArgs == [ ];
     # The aspect also runs in guests; tiny's has no Home Manager.
     guest-without-home-manager =
       myHostSandboxes.tiny._container.networking.firewall.allowedUDPPorts == [ ];
   };
+
+  den-excludes =
+    let
+      vaultSandboxes =
+        flake.nixosConfigurations.vault.config.home-manager.users.june.programs.nook.sandboxes;
+    in
+    expect "excludes" {
+      reach-guest-user = !vaultSandboxes.locked.nix && !vaultSandboxes.locked.nixBuildLogs;
+      without-exclude = vaultSandboxes.open.nix && vaultSandboxes.open.nixBuildLogs;
+    };
 
   den-home = expect "home" {
     sandboxes-declared = lib.attrNames carol.programs.nook.sandboxes == [ "steam" ];

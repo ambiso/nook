@@ -104,7 +104,10 @@ One name, one aspect, as in den: a sandbox and an owner with the same name
 share `"nook:<name>"`, just as den's `den.aspects.<name>` serves both a host and
 a user with that name. A sandbox `dev` and a user `dev` both get
 `den.aspects."nook:dev"`: its `nixos` part in the sandbox `dev`, and its user
-parts (`homeManager`, `nook`, …) in every sandbox `dev` owns. nook keeps den's
+parts (`homeManager`, `nook`, …) in every sandbox `dev` owns. In those that
+admit their user (`den.batteries.user-aspects`), its `nixos` part and its
+`nook` settings (such as `nix`) apply as well, just as a den host's aspect
+applies to a user with its name on another host. nook keeps den's
 rule rather than invent its own (such as `"nook:dev@*"`), so the names read the
 same as den's. If the overlap is unwanted, name the sandbox differently from
 its owners, or point it at another aspect with `sandboxes.<name>.aspect`.
@@ -283,15 +286,17 @@ den.aspects.vtubing = {
   nook.ports.udp = [ 50509 ];
 };
 
-# Every host opens the ports of its users' sandboxes that have a network.
-# den.schema.host.includes reaches the guests too, which may have no Home
-# Manager (and whose users own no sandboxes).
+# Every host opens the ports of the sandboxes that have a network, of its users
+# with nook on. den.schema.host.includes reaches the guests too, which may have
+# no Home Manager (and whose users own no sandboxes).
 den.schema.host.includes = [ den.aspects.sandbox-firewall ];
 den.aspects.sandbox-firewall.nixos = { config, lib, ... }: {
   networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp or [ ]) (
     lib.filter (sandbox: sandbox.network) (
-      lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
-        lib.attrValues (config.home-manager.users or { })
+      lib.concatMap (user: lib.attrValues user.programs.nook.sandboxes) (
+        lib.filter (user: user.programs.nook.enable or false) (
+          lib.attrValues (config.home-manager.users or { })
+        )
       )
     )
   );

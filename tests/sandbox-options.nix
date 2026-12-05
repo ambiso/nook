@@ -1,7 +1,7 @@
 # The README's "Settings of your own": an option every sandbox declares in
 # `defaults`, which sets nook's networkArgs (pasta forwards the port, once) and
 # which the host's configuration reads (its firewall opens the ports of the
-# sandboxes that have a network).
+# sandboxes that have a network, while nook is on).
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
@@ -11,7 +11,7 @@ let
     inheritAppearance = false;
   };
   evaluate =
-    sandboxes:
+    enable: sandboxes:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = pkgs.stdenv.hostPlatform.system;
       modules = [
@@ -26,15 +26,19 @@ let
               group = "alice";
             };
             users.groups.alice = { };
-            networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp) (
-              lib.filter (sandbox: sandbox.network) (
-                lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
-              )
-            );
+            networking.firewall.allowedUDPPorts =
+              let
+                nook = config.home-manager.users.alice.programs.nook;
+              in
+              lib.optionals nook.enable (
+                lib.concatMap (sandbox: sandbox.ports.udp) (
+                  lib.filter (sandbox: sandbox.network) (lib.attrValues nook.sandboxes)
+                )
+              );
             home-manager.users.alice = {
               home.stateVersion = "26.05";
               programs.nook = {
-                enable = true;
+                inherit enable;
                 defaults =
                   { config, lib, ... }:
                   {
@@ -55,7 +59,7 @@ let
       ];
     }).config;
 
-  host = evaluate {
+  host = evaluate true {
     steam = sandbox // {
       ports.udp = [ 50509 ];
     };
@@ -79,11 +83,18 @@ let
   };
   sandboxes = host.home-manager.users.alice.programs.nook.sandboxes;
 
+  # With nook off, no sandbox runs, so the host opens nothing.
+  nookOff = evaluate false {
+    steam = sandbox // {
+      ports.udp = [ 50509 ];
+    };
+  };
+
   # pasta refuses port 0, so the option does too.
   refusesPortZero =
     !(builtins.tryEval (
       builtins.deepSeq
-        (evaluate {
+        (evaluate true {
           dev = sandbox // {
             ports.udp = [ 0 ];
           };
@@ -98,6 +109,7 @@ assert
     50509
   ];
 assert !(lib.elem 7000 host.networking.firewall.allowedUDPPorts);
+assert nookOff.networking.firewall.allowedUDPPorts == [ ];
 assert
   sandboxes.dev.networkArgs == [
     "--udp-ports"
