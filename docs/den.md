@@ -254,6 +254,11 @@ den.aspects.sandbox-defaults.nook =
   };
 ```
 
+Like den's other classes, a `nook` module can also take den's arguments
+(such as `sandbox`, or the guest's quirks) next to module arguments
+(`{ sandbox, lib, ... }:`). It can set `warnings`, which show up with the
+owner's Home Manager warnings, prefixed with the sandbox's option path.
+
 A `nook` key on an aspect outside a sandbox does nothing.
 
 No `nixos` or `homeManager` part of a sandbox, and none of its quirks, reach
