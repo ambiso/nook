@@ -172,7 +172,17 @@ let
       den.schema.sandbox.includes = [
         den.aspects.every-sandbox
         den.aspects.sandbox-ports
+        den.aspects.sandbox-name
       ];
+      # A nook module that takes a den argument (`sandbox`) and a module
+      # argument (`lib`): den pairs it with a collision validator, which
+      # defines `warnings`.
+      den.aspects.sandbox-name.nook =
+        { sandbox, lib, ... }:
+        {
+          environment.SANDBOX_NAME = lib.toUpper sandbox.name;
+          warnings = lib.optional (sandbox.name == "tiny") "tiny warns";
+        };
       # docs/den.md's port example: an option every sandbox declares, which
       # pasta forwards, set by steam (from its own side and its user's) and
       # read by every host.
@@ -396,6 +406,11 @@ in
     home-manager-folded = steam.homeManager;
     module-args = steam.shell == pkgs.bashInteractive;
     owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
+    den-and-module-args = steam.environment.SANDBOX_NAME == "STEAM";
+    # The validator's own definition adds no warning; a module's reaches
+    # the owner's Home Manager warnings.
+    no-validator-warnings = steam._warnings == [ ];
+    sandbox-warnings = lib.elem "programs.nook.sandboxes.tiny: tiny warns" myHost.home-manager.users.alice.warnings;
   };
 
   den-defaults =
