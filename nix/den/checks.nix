@@ -382,7 +382,7 @@ in
     schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
     schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
     home-manager-folded = steam.homeManager;
-    module-args = steam.shell pkgs == pkgs.bashInteractive;
+    module-args = steam.shell == pkgs.bashInteractive;
     owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
   };
 

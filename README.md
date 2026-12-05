@@ -238,8 +238,8 @@ Manager's own and holds the guest username.
 
 Sandboxes use the host user's `pkgs`. A sandbox can add nixpkgs overlays of its
 own, which reach its guest system and its Home Manager configuration, but not
-the host. For its `shell` and `packages` to use them, write those as functions
-of the sandbox's package set:
+the host. For its `shell` and `packages` to use them, define those as
+functions of the sandbox's package set:
 
 ```nix
 programs.nook.sandboxes.dev = {
@@ -251,8 +251,11 @@ programs.nook.sandboxes.dev = {
 
 Plain values (`packages = [ pkgs.git ]`, `shell = pkgs.zsh`) keep working and
 use whatever `pkgs` they were written with; in a sandbox with overlays, nook
-warns about each one, since it misses them. The `pkgs` argument of a sandbox's
-own modules stays the host user's, so `imports` may depend on it.
+warns about each one, since it misses them. Either way, the options' values are
+what they always were: `packages` is the list and `shell` the package, so
+`config.programs.nook.sandboxes.dev.packages ++ [ pkgs.git ]` still works. The
+`pkgs` argument of a sandbox's own modules stays the host user's, so `imports`
+may depend on it.
 
 Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
 evaluated per sandbox and may differ from the host's in the store; a sandbox

@@ -147,7 +147,8 @@ let
     # `pkgs` is the owner's pkgs and stays a special argument, so a sandbox's
     # `imports` may depend on it. The sandbox's overlays can't take part in
     # import resolution (they belong to the configuration being assembled);
-    # they reach `shell` and `packages`, which are functions of the overlaid set.
+    # they reach `shell` and `packages`, whose definitions may be functions of
+    # the overlaid set.
     specialArgs = { inherit pkgs; };
     # Apply shared modules within each profile's module evaluation, so defaults,
     # imports and overrides have the same semantics as other NixOS/HM options.
@@ -165,11 +166,12 @@ let
     }:
     let
       cfg = config;
-      # `shell` and `packages` are functions of the sandbox's package set,
-      # called once the configuration is complete: the overlays are only
-      # known then, so they can't reach the module arguments `imports` sees.
-      shellPackage = cfg.shell sandboxPkgs;
-      packages = cfg.packages sandboxPkgs;
+      # `shell` and `packages` take functions of the sandbox's package set,
+      # which their `apply` calls once the configuration is complete: the
+      # overlays are only known then, so they can't reach the module arguments
+      # `imports` sees. Their values are the package and the list, as always.
+      shellPackage = cfg.shell;
+      packages = cfg.packages;
       # Plain values are fully supported, but in a sandbox with overlays they
       # miss them: name each such definition.
       plainDefinitions =
@@ -822,29 +824,37 @@ let
       imports = [ (lib.mkRenamedOptionModule [ "desktopFileSuffix" ] [ "desktopNameSuffix" ]) ];
       options = {
         shell = lib.mkOption {
-          # A plain package works; with `overlays` it misses them and warns.
+          # Definitions are functions of the sandbox's package set; a plain
+          # package becomes one, which misses `overlays` (and warns with them).
+          # The value is the package.
           type = types.coercedTo types.package (package: _: package) (types.functionTo types.package);
+          apply = select: select sandboxPkgs;
           default = pkgs: pkgs.fish;
-          defaultText = lib.literalExpression "pkgs: pkgs.fish";
+          defaultText = lib.literalMD "`fish` from the sandbox's package set";
           example = lib.literalExpression "pkgs: pkgs.bashInteractive";
           description = ''
-            Shell package for this sandbox, as a function of its package set
-            (the owner's pkgs with this sandbox's `overlays`); its main
-            executable is used for interactive entry.
+            Shell package for this sandbox; its main executable is used for
+            interactive entry. Define it as a function of the sandbox's
+            package set (the owner's pkgs with this sandbox's `overlays`), or
+            as a package; its value is the package.
           '';
         };
         packages = lib.mkOption {
-          # A plain list works; with `overlays` it misses them and warns.
+          # Definitions are functions of the sandbox's package set; a plain list
+          # becomes one, which misses `overlays` (and warns with them). They
+          # merge into one list, which is the value.
           type = types.coercedTo (types.listOf types.package) (packages: _: packages) (
             types.functionTo (types.listOf types.package)
           );
+          apply = select: select sandboxPkgs;
           default = _: [ ];
-          defaultText = lib.literalExpression "pkgs: [ ]";
+          defaultText = lib.literalExpression "[ ]";
           example = lib.literalExpression "pkgs: [ pkgs.git pkgs.ripgrep ]";
           description = ''
-            Packages for the sandbox user, as a function of the sandbox's
-            package set (the owner's pkgs with this sandbox's `overlays`).
-            Definitions merge into one list.
+            Packages for the sandbox user. Define them as a function of the
+            sandbox's package set (the owner's pkgs with this sandbox's
+            `overlays`), or as a list; definitions merge, and the value is the
+            list of packages.
           '';
         };
         overlays = lib.mkOption {
@@ -861,8 +871,8 @@ let
           description = ''
             nixpkgs overlays for this sandbox, applied on top of the owner's
             pkgs. They reach the guest system (and its Home Manager) and the
-            package set `shell` and `packages` are called with
-            (`packages = pkgs: [ pkgs.my-tool ]`). The `pkgs` argument of this
+            package set that `shell` and `packages` definitions written as
+            functions get (`packages = pkgs: [ pkgs.my-tool ]`). The `pkgs` argument of this
             sandbox's modules stays the owner's pkgs, so `imports` may depend
             on it. Set `programs.nook.defaults.overlays` for every sandbox.
           '';
