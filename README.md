@@ -236,7 +236,7 @@ modules once per successful generation in each instance's home. Guest modules
 receive the profile's name as `profileName`; their `name` argument is Home
 Manager's own and holds the guest username.
 
-Sandboxes use the host user's `pkgs`. A sandbox can add nixpkgs overlays of its
+By default, sandboxes use the host user's `pkgs`. A sandbox can add nixpkgs overlays of its
 own, which reach its guest system and its Home Manager configuration, but not
 the host. For its `shell` and `packages` to use them, define those as
 functions of the sandbox's package set:
@@ -250,8 +250,8 @@ programs.nook.sandboxes.dev = {
 ```
 
 Plain values (`packages = [ pkgs.git ]`, `shell = pkgs.zsh`) keep working and
-use whatever `pkgs` they were written with; in a sandbox with overlays, nook
-warns about each one, since it misses them. Either way, the options' values are
+use whatever `pkgs` they were written with; in a sandbox with overlays (or a
+nixpkgs of its own, below), nook warns about each one, since it misses them. Either way, the options' values are
 what they always were: `packages` is the list and `shell` the package, so
 `config.programs.nook.sandboxes.dev.packages ++ [ pkgs.git ]` still works. The
 `pkgs` argument of a sandbox's own modules stays the host user's, so `imports`
@@ -259,7 +259,8 @@ may depend on it.
 
 Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
 evaluated per sandbox and may differ from the host's in the store; a sandbox
-without overlays shares the host's `pkgs` as before.
+without overlays (and without `inheritPkgs = false`) shares the host's `pkgs`
+as before.
 
 A sandbox's package set builds on your Home Manager `pkgs` (the host's, with
 `home-manager.useGlobalPkgs`), with their overlays. An overlay the guest
@@ -281,9 +282,9 @@ Its config is the one you wrote: Home Manager's `nixpkgs.config`, or the NixOS
 host's when that is unset (always so with `useGlobalPkgs`). Set
 `nixpkgsConfig` to give it another. Write `shell` and `packages` as functions,
 as above: plain values keep your Home Manager packages, and nook warns about
-them. That costs one more nixpkgs evaluation per sandbox. Packages that come
-out the same as the host's are the same store paths, so nothing is built
-twice.
+them. A nixpkgs of its own costs one more nixpkgs evaluation per sandbox.
+Packages that come out the same as the host's are the same store paths, so
+nothing is built twice.
 
 #### Settings of your own
 

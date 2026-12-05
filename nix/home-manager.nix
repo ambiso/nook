@@ -862,8 +862,8 @@ let
       options = {
         shell = lib.mkOption {
           # Definitions are functions of the sandbox's package set; a plain
-          # package becomes one, which misses `overlays` (and warns with them).
-          # The value is the package.
+          # package becomes one, which keeps the owner's packages (and warns
+          # with `overlays` or `inheritPkgs = false`). The value is the package.
           type = types.coercedTo types.package (package: _: package) (types.functionTo types.package);
           apply = select: select sandboxPkgs;
           default = pkgs: pkgs.fish;
@@ -879,8 +879,9 @@ let
         };
         packages = lib.mkOption {
           # Definitions are functions of the sandbox's package set; a plain list
-          # becomes one, which misses `overlays` (and warns with them). They
-          # merge into one list, which is the value.
+          # becomes one, which keeps the owner's packages (and warns with
+          # `overlays` or `inheritPkgs = false`). They merge into one list,
+          # which is the value.
           type = types.coercedTo (types.listOf types.package) (packages: _: packages) (
             types.functionTo (types.listOf types.package)
           );

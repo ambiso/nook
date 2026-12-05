@@ -4,9 +4,10 @@
 # `packages` definitions keep working and are warned about only in a sandbox
 # with overlays or a nixpkgs of its own. The options' values stay the package
 # and the list. A sandbox without overlays uses the owner's pkgs unchanged,
-# and `pkgs` stays usable in a sandbox's imports. With `inheritPkgs = false`, a sandbox has a nixpkgs of
-# its own (cross-compiled like the owner's), without the owner's overlays,
-# with the owner's written config (Home Manager's, else the host's).
+# and `pkgs` stays usable in a sandbox's imports. With `inheritPkgs = false`,
+# a sandbox has a nixpkgs of its own (cross-compiled like the owner's),
+# without the owner's overlays, with the owner's written config (Home
+# Manager's, else the host's).
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
