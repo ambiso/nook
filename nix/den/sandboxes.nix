@@ -143,6 +143,12 @@ let
         {
           # On a NixOS host, nook's NixOS module adds the Home Manager module.
           imports = lib.optional standalone self.homeManagerModules.default;
+          # The `warnings` of den's sandboxes (below), with the owner's.
+          warnings = lib.concatLists (
+            lib.mapAttrsToList (
+              name: sandbox: map (warning: "programs.nook.sandboxes.${name}: ${warning}") sandbox.warnings
+            ) (lib.intersectAttrs sandboxes config.programs.nook.sandboxes)
+          );
           programs.nook = {
             enable = true;
             hostIntegration.enable = lib.mkIf standalone (lib.mkDefault (osConfig == null));
@@ -160,7 +166,25 @@ let
                 };
               in
               {
-                imports = [ (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; })) ];
+                imports = [
+                  (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; }))
+                  # den pairs a `nook` module that takes den arguments and
+                  # module arguments (`{ sandbox, lib, ... }:`) with a
+                  # collision validator, which defines `warnings`. Declared
+                  # here, for den's sandboxes only: in plain nook the name is
+                  # the configuration's own (`defaults` can declare it).
+                  {
+                    options.warnings = lib.mkOption {
+                      type = lib.types.listOf lib.types.str;
+                      default = [ ];
+                      internal = true;
+                      description = ''
+                        Warnings from this sandbox's `nook` modules, shown
+                        with the owner's Home Manager warnings.
+                      '';
+                    };
+                  }
+                ];
                 _module.args.ownerConfig = config;
                 # With the guest user's `homeManager` class, den's Home Manager
                 # battery configures its home inside the guest system, and

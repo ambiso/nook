@@ -1124,16 +1124,6 @@ let
           );
           default = { };
         };
-        warnings = lib.mkOption {
-          type = types.listOf types.str;
-          default = [ ];
-          internal = true;
-          description = ''
-            Warnings from this sandbox's modules, shown with the owner's Home
-            Manager warnings, as NixOS's `warnings` are. den defines it for
-            the collision check of a `nook` module that takes den arguments.
-          '';
-        };
         _warnings = lib.mkOption {
           type = types.listOf types.str;
           readOnly = true;
@@ -1179,12 +1169,10 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _warnings =
-          map (warning: "programs.nook.sandboxes.${name}: ${warning}") cfg.warnings
-          ++ lib.optionals (cfg.overlays != [ ]) (
-            plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
-            ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
-          );
+        _warnings = lib.optionals (cfg.overlays != [ ]) (
+          plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
+          ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
+        );
         _profile = profile;
         _container = container;
         _appData = appData;

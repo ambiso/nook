@@ -46,6 +46,14 @@ let
                       type = lib.types.listOf (lib.types.ints.between 1 65535);
                       default = [ ];
                     };
+                    # Any name is the configuration's own, `warnings` too
+                    # (nook's den integration declares one only for den's
+                    # sandboxes).
+                    options.warnings = lib.mkOption {
+                      type = lib.types.listOf lib.types.str;
+                      default = [ ];
+                    };
+                    config.warnings = [ "custom warning" ];
                     config.networkArgs = lib.concatMap (port: [
                       "--udp-ports"
                       (toString port)
@@ -119,6 +127,7 @@ assert
   ];
 assert sandboxes.plain.networkArgs == [ ];
 assert refusesPortZero;
+assert sandboxes.plain.warnings == [ "custom warning" ];
 pkgs.runCommand "sandbox-options" { } ''
   # pasta gets the forward after nook's defaults (the file has no trailing
   # newline).
