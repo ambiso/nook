@@ -1,14 +1,16 @@
-# Per-sandbox nixpkgs overlays: they reach the guest system and the package set
-# that `shell` and `packages` definitions written as functions get, not the
-# owner's pkgs, and defaults apply them to every sandbox. Plain `shell` and
-# `packages` definitions keep working and are warned about only in a sandbox
-# with overlays. The options' values stay the package and the list. A sandbox
-# without overlays uses the owner's pkgs unchanged, and `pkgs` stays usable in
-# a sandbox's imports.
+# A sandbox's own `pkgs`: it reaches the guest system and the package set that
+# `shell` and `packages` definitions written as functions get, not the owner's
+# pkgs. Defaults set it for every sandbox, and a sandbox's own replaces
+# theirs. Plain `shell` and `packages` definitions keep working and are warned
+# about only in a sandbox with a `pkgs` of its own. The options' values stay
+# the package and the list. A sandbox without one uses the owner's pkgs
+# unchanged, and the `pkgs` argument stays usable in a sandbox's imports.
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
   marker = name: final: prev: { ${name} = prev.writeText name name; };
+  # The owner's pkgs with overlays, as `pkgs.extend` makes them.
+  extended = overlays: pkgs.extend (lib.composeManyExtensions overlays);
   # `nook` is programs.nook's definition, or a function of the Home Manager
   # config that returns it.
   evaluate =
@@ -56,9 +58,9 @@ let
   };
 
   perSandbox = evaluate {
-    sandboxes.with-overlay = {
+    sandboxes.with-pkgs = {
       imports = [ (uses "nook-overlay-marker") ];
-      overlays = [
+      pkgs = extended [
         (marker "nook-overlay-marker")
         # A shell only the overlay provides.
         (final: prev: { nook-overlay-shell = prev.zsh; })
@@ -72,7 +74,8 @@ let
     };
   };
   # A sandbox whose imports depend on `pkgs`, as profiles could before
-  # overlays existed: `pkgs` must stay available during import resolution.
+  # sandboxes had a `pkgs` option: the argument must stay available during
+  # import resolution.
   pkgsImports = evaluate {
     sandboxes.pkgs-imports =
       { pkgs, ... }:
@@ -82,28 +85,28 @@ let
           audio = false;
           inheritAppearance = false;
         };
-        overlays = [ (marker "nook-imports-marker") ];
+        pkgs = extended [ (marker "nook-imports-marker") ];
       };
   };
 
-  # Plain values: supported, and only warned about with overlays.
+  # Plain values: supported, and only warned about with a `pkgs` of its own.
   plain = evaluate {
-    sandboxes.plain-with-overlay = {
+    sandboxes.plain-with-pkgs = {
       gpu = false;
       audio = false;
       inheritAppearance = false;
-      overlays = [ (marker "nook-plain-marker") ];
+      pkgs = extended [ (marker "nook-plain-marker") ];
       packages = [ pkgs.hello ];
       shell = pkgs.bashInteractive;
     };
-    sandboxes.plain-empty-with-overlay = {
+    sandboxes.plain-empty-with-pkgs = {
       gpu = false;
       audio = false;
       inheritAppearance = false;
-      overlays = [ (marker "nook-plain-marker") ];
+      pkgs = extended [ (marker "nook-plain-marker") ];
       packages = [ ];
     };
-    sandboxes.plain-without-overlays = {
+    sandboxes.plain-without-pkgs = {
       gpu = false;
       audio = false;
       inheritAppearance = false;
@@ -135,7 +138,7 @@ let
       gpu = false;
       audio = false;
       inheritAppearance = false;
-      overlays = [ (final: prev: { nook-own-shell = prev.zsh; }) ];
+      pkgs = extended [ (final: prev: { nook-own-shell = prev.zsh; }) ];
       shell = pkgs: pkgs.nook-own-shell;
       packages = [ config.programs.nook.sandboxes.own-shell.shell ] ++ [ pkgs.git ];
     };
@@ -154,20 +157,79 @@ let
   reuseSandboxes = reuse.config.home-manager.users.alice.programs.nook.sandboxes;
 
   sandboxes = perSandbox.config.home-manager.users.alice.programs.nook.sandboxes;
-  guest = sandboxes.with-overlay._container;
+  guest = sandboxes.with-pkgs._container;
 
   withDefaults = evaluate {
-    defaults.overlays = [ (marker "nook-default-marker") ];
+    defaults.pkgs = lib.mkDefault (extended [ (marker "nook-default-marker") ]);
     sandboxes.one = uses "nook-default-marker";
     sandboxes.two = uses "nook-default-marker";
   };
   defaultSandboxes = withDefaults.config.home-manager.users.alice.programs.nook.sandboxes;
 
+  # A sandbox's own `pkgs` replaces the default's; plain values are warned
+  # about with the default's too. A fresh nixpkgs import works as well.
+  overridden = evaluate {
+    defaults.pkgs = lib.mkDefault (extended [ (marker "nook-default-marker") ]);
+    sandboxes.own = uses "nook-own-marker" // {
+      pkgs = extended [ (marker "nook-own-marker") ];
+    };
+    sandboxes.plain = {
+      gpu = false;
+      audio = false;
+      inheritAppearance = false;
+      packages = [ pkgs.hello ];
+      shell = pkgs.zsh;
+    };
+    sandboxes.fresh = uses "nook-fresh-marker" // {
+      pkgs = import pkgs.path {
+        inherit (pkgs.stdenv.hostPlatform) system;
+        overlays = [ (marker "nook-fresh-marker") ];
+      };
+    };
+  };
+  overriddenSandboxes = overridden.config.home-manager.users.alice.programs.nook.sandboxes;
+
+  # A package set for another platform than the owner's: the guest is
+  # evaluated for its platform.
+  otherSystem = if pkgs.stdenv.hostPlatform.system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
+  otherPlatform =
+    (evaluate {
+      sandboxes.other = bare // {
+        pkgs = import pkgs.path { system = otherSystem; };
+      };
+    }).config.home-manager.users.alice.programs.nook.sandboxes.other;
+
+  # Plain `shell` and `packages` in defaults: warned about in a sandbox with
+  # a `pkgs` of its own, or with `pkgs` from defaults, not otherwise.
+  plainDefaults = {
+    shell = pkgs.zsh;
+    packages = [ pkgs.hello ];
+  };
+  bare = {
+    gpu = false;
+    audio = false;
+    inheritAppearance = false;
+  };
+  plainDefaultSandboxes =
+    (evaluate {
+      defaults = plainDefaults;
+      sandboxes.own-pkgs = bare // {
+        pkgs = extended [ (marker "nook-own-marker") ];
+      };
+      sandboxes.owners-pkgs = bare;
+    }).config.home-manager.users.alice.programs.nook.sandboxes;
+  plainDefaultsWithPkgs = evaluate {
+    defaults = plainDefaults // {
+      pkgs = extended [ (marker "nook-default-marker") ];
+    };
+    sandboxes.one = bare;
+  };
+
   cases = {
     guest-system = guest.environment.etc ? nook-overlay-marker;
     values-are-packages =
-      lib.any (p: p.name or null == "nook-overlay-marker") sandboxes.with-overlay.packages
-      && sandboxes.with-overlay.shell == pkgs.zsh
+      lib.any (p: p.name or null == "nook-overlay-marker") sandboxes.with-pkgs.packages
+      && sandboxes.with-pkgs.shell == pkgs.zsh
       && sandboxes.without.shell == pkgs.fish
       && sandboxes.without.packages == [ ];
     values-reusable =
@@ -193,23 +255,23 @@ let
       p: p.name or null == "nook-overlay-marker"
     ) guest.users.users.alice.packages;
     shell = !(pkgs ? nook-overlay-shell) && guest.users.users.alice.shell == pkgs.zsh;
-    functions-not-warned = sandboxes.with-overlay._warnings == [ ];
+    functions-not-warned = sandboxes.with-pkgs._warnings == [ ];
     plain-warned =
-      map (w: lib.elemAt (lib.splitString " " w) 0) (warningsOf "plain-with-overlay") == [
-        "programs.nook.sandboxes.plain-with-overlay.shell"
-        "programs.nook.sandboxes.plain-with-overlay.packages"
+      map (w: lib.elemAt (lib.splitString " " w) 0) (warningsOf "plain-with-pkgs") == [
+        "programs.nook.sandboxes.plain-with-pkgs.shell"
+        "programs.nook.sandboxes.plain-with-pkgs.packages"
       ];
     plain-warnings-reach-home-manager = lib.length plain.config.home-manager.users.alice.warnings == 2;
-    plain-empty-not-warned = warningsOf "plain-empty-with-overlay" == [ ];
-    plain-without-overlays-not-warned = warningsOf "plain-without-overlays" == [ ];
+    plain-empty-not-warned = warningsOf "plain-empty-with-pkgs" == [ ];
+    plain-without-pkgs-not-warned = warningsOf "plain-without-pkgs" == [ ];
     plain-still-works =
-      lib.elem pkgs.hello plainSandboxes.plain-without-overlays._container.users.users.alice.packages
-      && plainSandboxes.plain-with-overlay._container.users.users.alice.shell == pkgs.bashInteractive;
-    profile-evaluates = builtins.isString sandboxes.with-overlay._profile.drvPath;
+      lib.elem pkgs.hello plainSandboxes.plain-without-pkgs._container.users.users.alice.packages
+      && plainSandboxes.plain-with-pkgs._container.users.users.alice.shell == pkgs.bashInteractive;
+    profile-evaluates = builtins.isString sandboxes.with-pkgs._profile.drvPath;
     pkgs-dependent-imports =
       !pkgsImports.config.home-manager.users.alice.programs.nook.sandboxes.pkgs-imports.gpu;
     owner-unchanged = !(perSandbox._module.args.pkgs ? nook-overlay-marker);
-    without-overlays-same-pkgs =
+    without-pkgs-same-pkgs =
       sandboxes.without._container.system.build.toplevel.drvPath == (evaluate {
         sandboxes.without = {
           gpu = false;
@@ -221,10 +283,39 @@ let
     defaults-every-sandbox =
       defaultSandboxes.one._container.environment.etc ? nook-default-marker
       && defaultSandboxes.two._container.environment.etc ? nook-default-marker;
+    sandbox-replaces-default =
+      overriddenSandboxes.own._container.environment.etc ? nook-own-marker
+      && !(overriddenSandboxes.own.pkgs ? nook-default-marker);
+    # `pkgs` from defaults, plain values in the sandbox.
+    default-pkgs-plain-warned =
+      map (w: lib.elemAt (lib.splitString " " w) 0) overriddenSandboxes.plain._warnings == [
+        "programs.nook.sandboxes.plain.shell"
+        "programs.nook.sandboxes.plain.packages"
+      ];
+    # Plain values from defaults, `pkgs` in the sandbox or in defaults.
+    default-plain-warned =
+      map (w: lib.elemAt (lib.splitString " " w) 0) plainDefaultSandboxes.own-pkgs._warnings == [
+        "programs.nook.sandboxes.own-pkgs.shell"
+        "programs.nook.sandboxes.own-pkgs.packages"
+      ]
+      && plainDefaultSandboxes.owners-pkgs._warnings == [ ]
+      &&
+        map (
+          w: lib.elemAt (lib.splitString " " w) 0
+        ) plainDefaultsWithPkgs.config.home-manager.users.alice.programs.nook.sandboxes.one._warnings == [
+          "programs.nook.sandboxes.one.shell"
+          "programs.nook.sandboxes.one.packages"
+        ];
+    fresh-import =
+      overriddenSandboxes.fresh._container.environment.etc ? nook-fresh-marker
+      && lib.any (p: p.name or null == "nook-fresh-marker") overriddenSandboxes.fresh.packages
+      && builtins.isString overriddenSandboxes.fresh._profile.drvPath;
+    guest-platform =
+      otherPlatform._container.nixpkgs.system == otherSystem;
   };
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in
 if failed == [ ] then
-  pkgs.runCommand "sandbox-overlays" { } "touch $out"
+  pkgs.runCommand "sandbox-pkgs" { } "touch $out"
 else
-  throw "sandbox-overlays failed: ${lib.concatStringsSep ", " failed}"
+  throw "sandbox-pkgs failed: ${lib.concatStringsSep ", " failed}"

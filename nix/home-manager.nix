@@ -145,10 +145,10 @@ let
   };
   profileType = types.submoduleWith {
     # `pkgs` is the owner's pkgs and stays a special argument, so a sandbox's
-    # `imports` may depend on it. The sandbox's overlays can't take part in
-    # import resolution (they belong to the configuration being assembled);
-    # they reach `shell` and `packages`, whose definitions may be functions of
-    # the overlaid set.
+    # `imports` may depend on it. The sandbox's own `pkgs` option can't take
+    # part in import resolution (it belongs to the configuration being
+    # assembled); it reaches `shell` and `packages`, whose definitions may be
+    # functions of it.
     specialArgs = { inherit pkgs; };
     # Apply shared modules within each profile's module evaluation, so defaults,
     # imports and overrides have the same semantics as other NixOS/HM options.
@@ -168,12 +168,13 @@ let
       cfg = config;
       # `shell` and `packages` take functions of the sandbox's package set,
       # which their `apply` calls once the configuration is complete: the
-      # overlays are only known then, so they can't reach the module arguments
-      # `imports` sees. Their values are the package and the list, as always.
+      # sandbox's `pkgs` is only known then, so it can't reach the module
+      # arguments `imports` sees. Their values are the package and the list,
+      # as always.
       shellPackage = cfg.shell;
       packages = cfg.packages;
-      # Plain values are fully supported, but in a sandbox with overlays they
-      # miss them: name each such definition.
+      # Plain values are fully supported, but in a sandbox with a `pkgs` of
+      # its own they keep the owner's packages: name each such definition.
       plainDefinitions =
         option: isEmpty:
         map (def: def.file) (
@@ -187,7 +188,7 @@ let
           file:
           "programs.nook.sandboxes.${name}.${option} is set to a plain value${
             lib.optionalString (file != "<unknown-file>") " in ${file}"
-          }; write `${option} = ${example}` so the sandbox's overlays apply to it."
+          }; write `${option} = ${example}` so it comes from the sandbox's `pkgs`."
         );
       home = homeConfig.home.homeDirectory;
       username = homeConfig.home.username;
@@ -271,16 +272,17 @@ let
         "none"
       ];
       homeManagerEnabled = cfg.homeManager;
-      # The owner's pkgs with this sandbox's overlays, for the guest system
-      # (and its Home Manager), `shell` and `packages`. Without
-      # overlays it is the owner's pkgs itself, so nothing is evaluated twice.
-      # nook's own helpers keep using the owner's pkgs.
-      sandboxPkgs =
-        if cfg.overlays == [ ] then pkgs else pkgs.extend (lib.composeManyExtensions cfg.overlays);
+      # The sandbox's package set, for the guest system (and its Home
+      # Manager), `shell` and `packages`: the owner's pkgs unless the sandbox
+      # sets its own. nook's own helpers keep using the owner's pkgs.
+      sandboxPkgs = cfg.pkgs;
+      # Whether `pkgs` is set (in the sandbox or in defaults), not left at the
+      # owner's.
+      ownPkgs = options.pkgs.highestPrio < (lib.mkOptionDefault null).priority;
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
-      guestUtils = import "${pkgs.path}/nixos/lib/utils.nix" {
-        lib = pkgs.lib;
+      guestUtils = import "${sandboxPkgs.path}/nixos/lib/utils.nix" {
+        lib = sandboxPkgs.lib;
         pkgs = container.pkgs;
         config = container;
       };
@@ -629,10 +631,12 @@ let
               ln -s ${nixLog}/bin/nix-log "$out/bin/nix-log"
             ''}
           '';
+      # The guest is evaluated with the NixOS modules and platform of its
+      # package set, which may come from another nixpkgs than the owner's.
       container =
-        (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+        (import "${sandboxPkgs.path}/nixos/lib/eval-config.nix" {
           pkgs = sandboxPkgs;
-          system = pkgs.stdenv.hostPlatform.system;
+          system = sandboxPkgs.stdenv.hostPlatform.system;
           specialArgs = {
             inherit
               username
@@ -825,8 +829,8 @@ let
       options = {
         shell = lib.mkOption {
           # Definitions are functions of the sandbox's package set; a plain
-          # package becomes one, which misses `overlays` (and warns with them).
-          # The value is the package.
+          # package becomes one, which keeps the owner's packages (and warns
+          # when the sandbox sets `pkgs`). The value is the package.
           type = types.coercedTo types.package (package: _: package) (types.functionTo types.package);
           apply = select: select sandboxPkgs;
           default = pkgs: pkgs.fish;
@@ -835,14 +839,14 @@ let
           description = ''
             Shell package for this sandbox; its main executable is used for
             interactive entry. Define it as a function of the sandbox's
-            package set (the owner's pkgs with this sandbox's `overlays`), or
-            as a package; its value is the package.
+            package set (its `pkgs`), or as a package; its value is the
+            package.
           '';
         };
         packages = lib.mkOption {
           # Definitions are functions of the sandbox's package set; a plain list
-          # becomes one, which misses `overlays` (and warns with them). They
-          # merge into one list, which is the value.
+          # becomes one, which keeps the owner's packages (and warns when the
+          # sandbox sets `pkgs`). They merge into one list, which is the value.
           type = types.coercedTo (types.listOf types.package) (packages: _: packages) (
             types.functionTo (types.listOf types.package)
           );
@@ -852,29 +856,32 @@ let
           example = lib.literalExpression "pkgs: [ pkgs.git pkgs.ripgrep ]";
           description = ''
             Packages for the sandbox user. Define them as a function of the
-            sandbox's package set (the owner's pkgs with this sandbox's
-            `overlays`), or as a list; definitions merge, and the value is the
-            list of packages.
+            sandbox's package set (its `pkgs`), or as a list; definitions
+            merge, and the value is the list of packages.
           '';
         };
-        overlays = lib.mkOption {
-          type = types.listOf (
-            lib.mkOptionType {
-              name = "nixpkgs-overlay";
-              description = "nixpkgs overlay";
-              check = lib.isFunction;
-              merge = lib.mergeOneOption;
+        pkgs = lib.mkOption {
+          type = types.pkgs;
+          default = pkgs;
+          defaultText = lib.literalMD "the owner's `pkgs`";
+          example = lib.literalExpression ''
+            import inputs.nixpkgs {
+              system = "x86_64-linux";
+              config.allowUnfree = true;
+              overlays = [ (final: prev: { my-tool = prev.callPackage ./my-tool.nix { }; }) ];
             }
-          );
-          default = [ ];
-          example = lib.literalExpression "[ (final: prev: { hello = prev.hello.override { }; }) ]";
+          '';
           description = ''
-            nixpkgs overlays for this sandbox, applied on top of the owner's
-            pkgs. They reach the guest system (and its Home Manager) and the
-            package set that `shell` and `packages` definitions written as
-            functions get (`packages = pkgs: [ pkgs.my-tool ]`). The `pkgs` argument of this
-            sandbox's modules stays the owner's pkgs, so `imports` may depend
-            on it. Set `programs.nook.defaults.overlays` for every sandbox.
+            The sandbox's package set: the guest system (and its Home
+            Manager) is built from it, and `shell` and `packages` definitions
+            written as functions get it (`packages = pkgs: [ pkgs.my-tool ]`).
+            nook uses it as given; its platform, config and overlays are
+            yours to choose, and the guest system is evaluated with the NixOS
+            modules of its nixpkgs (`pkgs.path`) for its platform. Set it in
+            `programs.nook.defaults` with `lib.mkDefault` for a sandbox's own
+            value to replace it as a whole. The
+            `pkgs` argument of this sandbox's modules stays the owner's, so
+            `imports` may depend on it.
           '';
         };
         nixosModules = lib.mkOption {
@@ -1169,7 +1176,7 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _warnings = lib.optionals (cfg.overlays != [ ]) (
+        _warnings = lib.optionals ownPkgs (
           plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
           ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
         );
