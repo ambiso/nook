@@ -261,6 +261,54 @@ Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
 evaluated per sandbox and may differ from the host's in the store; a sandbox
 without overlays shares the host's `pkgs` as before.
 
+#### Settings of your own
+
+A sandbox can declare options of its own, in `defaults` for every sandbox.
+They can set nook's options, and your host configuration can read them. nook
+changes nothing on the host for a sandbox, so this is how a sandbox asks for
+something there. For example, a port that pasta forwards into the sandbox and
+the host opens in its firewall:
+
+```nix
+# Home Manager: every sandbox has `ports.udp`, which pasta forwards.
+programs.nook.defaults = { config, lib, ... }: {
+  options.ports.udp = lib.mkOption {
+    # pasta refuses port 0.
+    type = lib.types.listOf (lib.types.ints.between 1 65535);
+    default = [ ];
+  };
+  # Once each: pasta refuses the same port twice.
+  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) (
+    lib.unique config.ports.udp
+  );
+};
+programs.nook.sandboxes.steam.ports.udp = [ 50509 ];
+
+# NixOS: the host opens the ports of alice's sandboxes that have a network,
+# while nook is on for her.
+networking.firewall.allowedUDPPorts =
+  let
+    nook = config.home-manager.users.alice.programs.nook;
+  in
+  lib.optionals nook.enable (
+    lib.concatMap (sandbox: sandbox.ports.udp) (
+      lib.filter (sandbox: sandbox.network) (lib.attrValues nook.sandboxes)
+    )
+  );
+```
+
+Definitions from several modules merge by the option's type, as anywhere in
+NixOS. The host's read is yours to write, so nothing on the host depends on the
+sandboxes unless your configuration says so.
+
+In this example, the firewall rule opens the port on the host for good, whether
+or not the sandbox runs. pasta listens on the port while an instance of the
+sandbox runs. Every instance forwards the same host port, so run one instance
+at a time: for UDP, several can bind the port, but each packet reaches only one
+of them. The same holds for two different sandboxes that declare the same
+port; the example doesn't check for that, so add a check if your configuration
+needs one.
+
 Nix-enabled sandboxes can read the host's retained build logs by default:
 
 ```nix
@@ -727,7 +775,9 @@ Networking uses a separate namespace and pasta. Guest loopback is independent
 of host loopback, and automatic port forwarding is disabled in both directions.
 `networkArgs` adds options after those safe defaults, so an explicit mapping
 does not re-enable pasta's automatic forwarding for unrelated protocols or
-directions. Use `network = false` to disable network access. See
+directions. nook doesn't open ports in the host's firewall; see
+[Settings of your own](#settings-of-your-own) for a sandbox that asks the host
+to. Use `network = false` to disable network access. See
 [architecture and configuration](docs/architecture.md) for the D-Bus policies,
 storage model, permissions, and troubleshooting commands.
 

@@ -101,6 +101,10 @@
             pkgs = pkgsFor system;
             inherit home-manager;
           };
+          sandbox-options = import ./tests/sandbox-options.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
           arch-host-profile = import ./tests/arch-host-profile.nix {
             pkgs = pkgsFor system;
             inherit home-manager;

@@ -100,12 +100,15 @@ let
     else
       (hostsApply {
         ${system}.${name} = declared // {
-          # The sandbox's aspect, and every sandbox's: plain includes, so
-          # their own includes, batteries and fan-out work as on any host.
-          aspect = {
-            name = "<nook:guest:${name}>";
-            includes = [ guestAspect ] ++ den.schema.sandbox.includes;
-          };
+          # The sandbox's aspect is the guest host's own aspect, so its
+          # excludes reach all of the guest, its user included, as a host
+          # aspect's do. (Wrapped in another aspect, they would reach only its
+          # own subtree.)
+          aspect = guestAspect;
+          # Every sandbox's aspects: the guest host's own includes, which den
+          # resolves like schema includes, so their own includes, batteries
+          # and fan-out work as on any host.
+          includes = (declared.includes or [ ]) ++ den.schema.sandbox.includes;
           # nspawn names the guest `<sandbox>-<instance>` when it starts.
           hostName = "";
           intoAttr = [ ];
@@ -119,55 +122,6 @@ let
         };
       }).${system}.${name};
 
-  # An owner's guests, by sandbox name.
-  guestsFor =
-    {
-      system,
-      ownerUser,
-      ownerHost,
-      sandboxes,
-    }:
-    lib.mapAttrs (
-      name: declaration:
-      mkGuest {
-        inherit
-          system
-          ownerUser
-          ownerHost
-          name
-          declaration
-          ;
-      }
-    ) sandboxes;
-
-  # The guests of the owner a policy's context names: `host` and `user`, or a
-  # standalone `home`. A guest system (or a home bound to a host, refused in
-  # nook-home) has none.
-  guestsOf =
-    ctx:
-    if (ctx.home or null) != null then
-      lib.optionalAttrs (ctx.home.host == null) (guestsFor {
-        inherit (ctx.home) system sandboxes;
-        ownerUser = ctx.home.user;
-        ownerHost = null;
-      })
-    else if ctx.host.isSandbox then
-      { }
-    else
-      guestsFor {
-        inherit (ctx.host) system;
-        inherit (ctx.user) sandboxes;
-        ownerUser = ctx.user;
-        ownerHost = ctx.host;
-      };
-
-  # The records a guest's aspects emit for one quirk, from its system and its
-  # user alike, as den resolves them for the guest.
-  guestQuirk =
-    quirk: guest:
-    map (entry: entry.module)
-      (den.lib.aspects.resolve quirk (den.lib.resolveEntity "host" { host = guest; })).imports or [ ];
-
   # The owner's side: nook itself and one programs.nook.sandboxes entry per
   # sandbox, with the guest system and the guest's `nook` class content.
   ownerAspect =
@@ -178,16 +132,6 @@ let
       sandboxes,
       standalone,
     }:
-    let
-      guests = guestsFor {
-        inherit
-          system
-          ownerUser
-          ownerHost
-          sandboxes
-          ;
-      };
-    in
     {
       name = "<nook:owner:${ownerUser.userName}>";
       homeManager =
@@ -205,7 +149,15 @@ let
             sandboxes = lib.mapAttrs (
               name: declaration:
               let
-                guest = guests.${name};
+                guest = mkGuest {
+                  inherit
+                    system
+                    ownerUser
+                    ownerHost
+                    name
+                    declaration
+                    ;
+                };
               in
               {
                 imports = [ (den.lib.aspects.resolve "nook" (den.lib.resolveEntity "host" { host = guest; })) ];
@@ -237,13 +189,6 @@ let
     };
 in
 {
-  # A sandbox's quirk records, for policies that forward some of them to the
-  # owner (docs/den.md, "What a sandbox needs on its host"). nook forwards
-  # nothing itself:
-  #   den.lib.nook.sandboxQuirks { inherit host user; } "firewall"
-  #   => { steam = [ { udp = [ 50509 ]; } ]; dev = [ ]; }
-  den.lib.nook.sandboxQuirks = ctx: quirk: lib.mapAttrs (_: guestQuirk quirk) (guestsOf ctx);
-
   # Real host: nook's NixOS module, once any of its users owns a sandbox.
   den.policies.nook-host =
     { host, ... }:
@@ -281,18 +226,25 @@ in
   # A standalone home that owns sandboxes.
   den.policies.nook-home =
     { home, ... }:
+    let
+      declaredHost =
+        if home.host == null then null else den.hosts.${home.system}.${home.host.name} or null;
+    in
     lib.optional (home.sandboxes != { }) (
       # A home bound to a declared host (`user@host`) gets that host's
       # osConfig, so it doesn't install nook's host units itself, and the
-      # host only installs units for its own users' sandboxes.
-      if home.host != null then
-        throw "nook: home `${home.name}` is bound to host `${home.host.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.host.system}.${home.host.name}.users.${home.userName}.sandboxes instead"
+      # host only installs units for its own users' sandboxes. A `user@host`
+      # home whose host isn't in den.hosts gets a synthetic host record
+      # (`{ name, system }`) and no osConfig: it is standalone.
+      if declaredHost != null then
+        throw "nook: home `${home.name}` is bound to host `${declaredHost.name}`, whose units it can't install; declare the sandboxes on den.hosts.${home.system}.${declaredHost.name}.users.${home.userName}.sandboxes instead"
       else
         den.lib.policy.include (ownerAspect {
           inherit (home) system sandboxes;
-          # den's user for the home; it runs on no declared host (above).
+          # den's bindings for the home: its user, and the undeclared host
+          # its name (`user@host`) refers to, if any.
           ownerUser = home.user;
-          ownerHost = null;
+          ownerHost = home.host;
           standalone = true;
         })
     );
