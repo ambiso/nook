@@ -261,19 +261,29 @@ Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
 evaluated per sandbox and may differ from the host's in the store; a sandbox
 without overlays shares the host's `pkgs` as before.
 
-A sandbox's package set builds on the host's `pkgs`, with the host's overlays.
-An overlay the guest system also sets (`nixpkgs.overlays` in `nixosModules`,
-for example from a module the host uses too) then applies twice, which breaks
-overlays that patch a package. With `inheritPkgs = false`, the sandbox gets a
-nixpkgs of its own instead, from the same nixpkgs and with the host's config
-(`nixpkgsConfig` to change it), and only its own and its guest's overlays:
+A sandbox's package set builds on your Home Manager `pkgs` (the host's, with
+`home-manager.useGlobalPkgs`), with their overlays. An overlay the guest
+system also sets (`nixpkgs.overlays` in `nixosModules`, for example from a
+module the host uses too) then applies twice, which breaks overlays that patch
+a package. With `inheritPkgs = false`, the sandbox gets a nixpkgs of its own
+instead, from the same nixpkgs and for the same platforms, with only its own
+and its guest's overlays:
 
 ```nix
-programs.nook.defaults.inheritPkgs = false;
+programs.nook.defaults = {
+  inheritPkgs = false;
+  shell = pkgs: pkgs.zsh;
+  packages = pkgs: [ pkgs.git ];
+};
 ```
 
-That costs one more nixpkgs evaluation per sandbox. Packages that come out
-the same as the host's are the same store paths, so nothing is built twice.
+Its config is the one you wrote: Home Manager's `nixpkgs.config`, or the NixOS
+host's when that is unset (always so with `useGlobalPkgs`). Set
+`nixpkgsConfig` to give it another. Write `shell` and `packages` as functions,
+as above: plain values keep your Home Manager packages, and nook warns about
+them. That costs one more nixpkgs evaluation per sandbox. Packages that come
+out the same as the host's are the same store paths, so nothing is built
+twice.
 
 #### Settings of your own
 

@@ -2,35 +2,46 @@
 # that `shell` and `packages` definitions written as functions get, not the
 # owner's pkgs, and defaults apply them to every sandbox. Plain `shell` and
 # `packages` definitions keep working and are warned about only in a sandbox
-# with overlays. The options' values stay the package and the list. A sandbox
-# without overlays uses the owner's pkgs unchanged, and `pkgs` stays usable in
-# a sandbox's imports. With `inheritPkgs = false`, a sandbox has a nixpkgs of
-# its own, without the owner's overlays, and with the owner's config.
+# with overlays or a nixpkgs of its own. The options' values stay the package
+# and the list. A sandbox without overlays uses the owner's pkgs unchanged,
+# and `pkgs` stays usable in a sandbox's imports. With `inheritPkgs = false`, a sandbox has a nixpkgs of
+# its own (cross-compiled like the owner's), without the owner's overlays,
+# with the owner's written config (Home Manager's, else the host's).
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
   marker = name: final: prev: { ${name} = prev.writeText name name; };
   # `nook` is programs.nook's definition, or a function of the Home Manager
-  # config that returns it; `ownerPkgs` the host's (and, with useGlobalPkgs,
-  # the owner's) pkgs.
+  # config that returns it. `nixpkgs` is the host's nixpkgs module (the
+  # test's pkgs by default), `useGlobalPkgs` whether alice's home uses the
+  # host's pkgs, `home` more of alice's Home Manager configuration.
   evaluateWith =
-    ownerPkgs: nook:
+    {
+      nixpkgs ? {
+        nixpkgs.pkgs = pkgs;
+      },
+      system ? pkgs.stdenv.hostPlatform.system,
+      useGlobalPkgs ? true,
+      home ? { },
+    }:
+    nook:
     import "${pkgs.path}/nixos/lib/eval-config.nix" {
-      system = pkgs.stdenv.hostPlatform.system;
+      inherit system;
       modules = [
         (import ../nix/nixos.nix { inherit home-manager; })
+        nixpkgs
         {
-          nixpkgs.pkgs = ownerPkgs;
           system.stateVersion = "26.05";
           users.users.alice = {
             isNormalUser = true;
             group = "alice";
           };
           users.groups.alice = { };
-          home-manager.useGlobalPkgs = true;
+          home-manager.useGlobalPkgs = useGlobalPkgs;
           home-manager.users.alice =
             { config, ... }:
             {
+              imports = [ home ];
               home.stateVersion = "26.05";
               programs.nook = {
                 enable = true;
@@ -40,7 +51,7 @@ let
         }
       ];
     };
-  evaluate = evaluateWith pkgs;
+  evaluate = evaluateWith { };
   # A module of a sandbox that uses an overlaid package for its packages
   # and in the guest system.
   uses = name: {
@@ -168,17 +179,8 @@ let
 
   # A sandbox's own nixpkgs (`inheritPkgs = false`). The owner's pkgs have
   # an overlay that counts how often it applied, as a host overlay a guest
-  # module adds again would (stylix's); and a config value of their own.
+  # module adds again would (stylix's).
   counting = _final: prev: { nook-overlay-count = (prev.nook-overlay-count or 0) + 1; };
-  ownerPkgs = import pkgs.path {
-    localSystem = pkgs.stdenv.hostPlatform;
-    config.nook-test-config = "owner";
-    overlays = [
-      counting
-      (marker "nook-owner-marker")
-    ];
-  };
-  # The guest system adds the same overlay again, as stylix's module does.
   # The guest reports its pkgs in /etc (the sandbox's _container is its
   # config, not its evaluation).
   reportsPkgs = {
@@ -193,17 +195,33 @@ let
             count = pkgs.nook-overlay-count or 0;
             owner-marker = pkgs ? nook-owner-marker;
             config = pkgs.config.nook-test-config or null;
+            matchers = lib.length pkgs.config.problems.matchers;
             hello = builtins.unsafeDiscardStringContext pkgs.hello.outPath;
+            hello-system = pkgs.hello.system;
+            # Where the 32-bit package set runs: i686 in a native x86_64 set
+            # (an equal crossSystem made it x86_64, an i686-to-x86_64 cross).
+            i686-host =
+              if pkgs.stdenv.hostPlatform.isx86_64 then pkgs.pkgsi686Linux.stdenv.hostPlatform.system else null;
           };
         }
       )
     ];
   };
+  # The guest system adds the owner's overlay again, as stylix's module does.
   guestAddsCounting = {
     imports = [ reportsPkgs ];
     nixosModules = [ { nixpkgs.overlays = [ counting ]; } ];
   };
-  ownPkgs = evaluateWith ownerPkgs {
+  # The owner's nixpkgs, written in the NixOS host's configuration.
+  ownerNixpkgs = {
+    nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+    nixpkgs.config.nook-test-config = "host";
+    nixpkgs.overlays = [
+      counting
+      (marker "nook-owner-marker")
+    ];
+  };
+  ownPkgs = evaluateWith { nixpkgs = ownerNixpkgs; } {
     sandboxes.inherited = guestAddsCounting;
     sandboxes.own = {
       imports = [ guestAddsCounting ];
@@ -219,10 +237,72 @@ let
       inheritPkgs = false;
       nixpkgsConfig.nook-test-config = "sandbox";
     };
+    # Plain values keep the owner's packages: warned about, overlays or not.
+    sandboxes.own-plain = {
+      gpu = false;
+      audio = false;
+      inheritAppearance = false;
+      inheritPkgs = false;
+      packages = [ pkgs.hello ];
+      shell = pkgs.bashInteractive;
+    };
   };
   ownSandboxes = ownPkgs.config.home-manager.users.alice.programs.nook.sandboxes;
+  ownerPkgs = ownPkgs._module.args.pkgs;
   guestPkgs =
-    sandbox: builtins.fromJSON ownSandboxes.${sandbox}._container.environment.etc.nook-pkgs.text;
+    sandboxes: sandbox:
+    builtins.fromJSON sandboxes.${sandbox}._container.environment.etc.nook-pkgs.text;
+
+  # Home Manager's nixpkgs.config comes first (without useGlobalPkgs).
+  homeManagerConfig =
+    evaluateWith
+      {
+        nixpkgs = ownerNixpkgs;
+        useGlobalPkgs = false;
+        home.nixpkgs.config.nook-test-config = "home";
+      }
+      {
+        sandboxes.own = reportsPkgs // {
+          inheritPkgs = false;
+        };
+      };
+
+  # A standalone home on another distribution: no NixOS host.
+  standalone =
+    homeConfig:
+    (home-manager.lib.homeManagerConfiguration {
+      inherit pkgs;
+      modules = [
+        (import ../nix/home-manager.nix { inherit home-manager; })
+        homeConfig
+        {
+          home.username = "alice";
+          home.homeDirectory = "/home/alice";
+          home.stateVersion = "26.05";
+          programs.nook.enable = true;
+          programs.nook.sandboxes.own = reportsPkgs // {
+            inheritPkgs = false;
+          };
+        }
+      ];
+    }).config.programs.nook.sandboxes;
+
+  # An owner built on x86_64-linux for aarch64-linux: its packages are
+  # cross-compiled, and so are the sandbox's own.
+  cross =
+    evaluateWith
+      {
+        nixpkgs = {
+          nixpkgs.buildPlatform = "x86_64-linux";
+          nixpkgs.hostPlatform = "aarch64-linux";
+        };
+        system = null;
+      }
+      {
+        sandboxes.own = reportsPkgs // {
+          inheritPkgs = false;
+        };
+      };
 
   cases = {
     guest-system = guest.environment.etc ? nook-overlay-marker;
@@ -284,16 +364,47 @@ let
       && defaultSandboxes.two._container.environment.etc ? nook-default-marker;
     # The owner's pkgs, with their overlays: a guest overlay that is also
     # the owner's applies twice.
-    inherit-pkgs-default = (guestPkgs "inherited").count == 2 && (guestPkgs "inherited").owner-marker;
-    own-pkgs-without-owner-overlays = !(guestPkgs "own").owner-marker;
-    own-pkgs-guest-overlay-once = (guestPkgs "own").count == 1;
+    inherit-pkgs-default =
+      (guestPkgs ownSandboxes "inherited").count == 2
+      && (guestPkgs ownSandboxes "inherited").owner-marker;
+    own-pkgs-without-owner-overlays = !(guestPkgs ownSandboxes "own").owner-marker;
+    own-pkgs-guest-overlay-once = (guestPkgs ownSandboxes "own").count == 1;
     own-pkgs-own-overlays =
       ownSandboxes.own-with-overlay._container.environment.etc ? nook-overlay-marker
       && lib.any (p: p.name or null == "nook-overlay-marker") ownSandboxes.own-with-overlay.packages;
-    own-pkgs-owner-config = (guestPkgs "own").config == "owner";
-    own-pkgs-config = (guestPkgs "own-config").config == "sandbox";
     own-pkgs-profile-evaluates = builtins.isString ownSandboxes.own-with-overlay._profile.drvPath;
-    own-pkgs-same-store-paths = (guestPkgs "own").hello == ownerPkgs.hello.outPath;
+    own-pkgs-same-store-paths = (guestPkgs ownSandboxes "own").hello == ownerPkgs.hello.outPath;
+    # The config: Home Manager's, else the host's, else none; as written,
+    # so nixpkgs processes it once (its default problem matchers aren't
+    # doubled); nixpkgsConfig overrides it.
+    own-pkgs-host-config = (guestPkgs ownSandboxes "own").config == "host";
+    own-pkgs-home-manager-config =
+      (guestPkgs homeManagerConfig.config.home-manager.users.alice.programs.nook.sandboxes "own").config
+      == "home";
+    own-pkgs-standalone-config =
+      (guestPkgs (standalone { nixpkgs.config.nook-test-config = "home"; }) "own").config == "home";
+    own-pkgs-standalone-no-config = (guestPkgs (standalone { }) "own").config == null;
+    own-pkgs-config-processed-once =
+      (guestPkgs ownSandboxes "own").matchers == lib.length ownerPkgs.config.problems.matchers;
+    own-pkgs-config = (guestPkgs ownSandboxes "own-config").config == "sandbox";
+    # A native owner's sandbox is native (its 32-bit set too), a
+    # cross-compiled owner's is cross-compiled.
+    own-pkgs-native =
+      (guestPkgs ownSandboxes "own").i686-host == (
+        if ownerPkgs.stdenv.hostPlatform.isx86_64 then
+          ownerPkgs.pkgsi686Linux.stdenv.hostPlatform.system
+        else
+          null
+      );
+    own-pkgs-cross =
+      (guestPkgs cross.config.home-manager.users.alice.programs.nook.sandboxes "own").hello-system
+      == "x86_64-linux";
+    # Plain values are warned about without overlays too.
+    own-pkgs-plain-warned =
+      map (w: lib.elemAt (lib.splitString " " w) 0) ownSandboxes.own-plain._warnings == [
+        "programs.nook.sandboxes.own-plain.shell"
+        "programs.nook.sandboxes.own-plain.packages"
+      ];
   };
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in

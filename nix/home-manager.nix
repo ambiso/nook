@@ -10,6 +10,20 @@ let
   inherit (lib) types;
   homeConfig = config;
   outer = config.programs.nook;
+  # The owner's nixpkgs config as written (not pkgs.config, which nixpkgs
+  # has already processed): Home Manager's; if that is unset (null, as it
+  # always is with useGlobalPkgs), the NixOS host's, when there is one;
+  # else none (a standalone home on another distribution).
+  ownerNixpkgsConfig =
+    let
+      homeManagers = config.nixpkgs.config or null;
+    in
+    if homeManagers != null then
+      homeManagers
+    else if osConfig != null then
+      osConfig.nixpkgs.config
+    else
+      { };
   declaredHostUid =
     if osConfig == null then
       null
@@ -172,8 +186,9 @@ let
       # `imports` sees. Their values are the package and the list, as always.
       shellPackage = cfg.shell;
       packages = cfg.packages;
-      # Plain values are fully supported, but in a sandbox with overlays they
-      # miss them: name each such definition.
+      # Plain values are fully supported, but in a sandbox with overlays, or
+      # with a nixpkgs of its own (`inheritPkgs = false`), they keep the
+      # owner's packages: name each such definition.
       plainDefinitions =
         option: isEmpty:
         map (def: def.file) (
@@ -187,7 +202,9 @@ let
           file:
           "programs.nook.sandboxes.${name}.${option} is set to a plain value${
             lib.optionalString (file != "<unknown-file>") " in ${file}"
-          }; write `${option} = ${example}` so the sandbox's overlays apply to it."
+          }; write `${option} = ${example}` so it comes from the sandbox's package set${
+            if cfg.inheritPkgs then " (with its overlays)" else " (its own nixpkgs)"
+          }."
         );
       home = homeConfig.home.homeDirectory;
       username = homeConfig.home.username;
@@ -279,11 +296,20 @@ let
       # own helpers keep using the owner's pkgs.
       sandboxPkgs =
         if !cfg.inheritPkgs then
-          import pkgs.path {
-            localSystem = pkgs.stdenv.hostPlatform;
-            config = cfg.nixpkgsConfig;
-            inherit (cfg) overlays;
-          }
+          import pkgs.path (
+            {
+              # The owner's platforms: built where the owner's packages are
+              # built, for where they run. Cross only when the owner is: a
+              # crossSystem equal to the build platform still makes a cross
+              # package set (its pkgsi686Linux, for one, wants an emulator).
+              localSystem = pkgs.stdenv.buildPlatform;
+              config = cfg.nixpkgsConfig;
+              inherit (cfg) overlays;
+            }
+            // lib.optionalAttrs (!lib.systems.equals pkgs.stdenv.buildPlatform pkgs.stdenv.hostPlatform) {
+              crossSystem = pkgs.stdenv.hostPlatform;
+            }
+          )
         else if cfg.overlays == [ ] then
           pkgs
         else
@@ -846,8 +872,9 @@ let
           description = ''
             Shell package for this sandbox; its main executable is used for
             interactive entry. Define it as a function of the sandbox's
-            package set (the owner's pkgs with this sandbox's `overlays`), or
-            as a package; its value is the package.
+            package set (the owner's pkgs, or its own with
+            `inheritPkgs = false`, with this sandbox's `overlays`), or as a
+            package; its value is the package.
           '';
         };
         packages = lib.mkOption {
@@ -863,9 +890,9 @@ let
           example = lib.literalExpression "pkgs: [ pkgs.git pkgs.ripgrep ]";
           description = ''
             Packages for the sandbox user. Define them as a function of the
-            sandbox's package set (the owner's pkgs with this sandbox's
-            `overlays`), or as a list; definitions merge, and the value is the
-            list of packages.
+            sandbox's package set (the owner's pkgs, or its own with
+            `inheritPkgs = false`, with this sandbox's `overlays`), or as a
+            list; definitions merge, and the value is the list of packages.
           '';
         };
         overlays = lib.mkOption {
@@ -896,22 +923,31 @@ let
             Build the sandbox's package set on the owner's pkgs, which have
             the owner's overlays (from the host with `useGlobalPkgs`). When
             false, the sandbox gets a nixpkgs instance of its own, from the
-            same nixpkgs (`pkgs.path`) and platform, with `nixpkgsConfig` and
+            same nixpkgs (`pkgs.path`) and platforms, with `nixpkgsConfig` and
             only its own `overlays`; overlays the guest system sets
             (`nixpkgs.overlays` in `nixosModules`) then apply once, not on
-            top of the host's. It costs one more nixpkgs evaluation per
-            sandbox; packages that end up the same are the same store paths.
+            top of the host's. Write `shell` and `packages` as functions of
+            the sandbox's package set (`shell = pkgs: pkgs.zsh;`,
+            `packages = pkgs: [ pkgs.git ];`): plain values keep the
+            owner's packages, and nook warns about them. It costs one more
+            nixpkgs evaluation per sandbox; packages that end up the same are
+            the same store paths.
           '';
         };
         nixpkgsConfig = lib.mkOption {
           type = types.attrsOf types.anything;
-          default = pkgs.config;
-          defaultText = lib.literalExpression "pkgs.config";
+          default = ownerNixpkgsConfig;
+          defaultText = lib.literalMD "Home Manager's `nixpkgs.config`, or the NixOS host's if that is `null`, or `{ }`";
           description = ''
             The nixpkgs config of the sandbox's own package set, with
-            `inheritPkgs = false` (ignored otherwise). The owner's by
-            default, so what the owner may install (unfree, insecure
-            packages) carries over.
+            `inheritPkgs = false` (ignored otherwise). By default the
+            owner's, as written, so what the owner may install (unfree,
+            insecure packages) carries over: Home Manager's
+            `nixpkgs.config`, or, when that is `null` (always so with
+            `home-manager.useGlobalPkgs`), the NixOS host's; a standalone
+            home without either gets `{ }`. A config that isn't written
+            there (`nixpkgs.pkgs` passed in from outside, or
+            `~/.config/nixpkgs/config.nix`) isn't read: set it here.
           '';
         };
         nixosModules = lib.mkOption {
@@ -1206,7 +1242,7 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _warnings = lib.optionals (cfg.overlays != [ ]) (
+        _warnings = lib.optionals (cfg.overlays != [ ] || !cfg.inheritPkgs) (
           plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
           ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
         );
