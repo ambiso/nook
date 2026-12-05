@@ -189,6 +189,16 @@ let
   };
   overriddenSandboxes = overridden.config.home-manager.users.alice.programs.nook.sandboxes;
 
+  # A package set for another platform than the owner's: the guest is
+  # evaluated for its platform.
+  otherSystem = if pkgs.stdenv.hostPlatform.system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux";
+  otherPlatform =
+    (evaluate {
+      sandboxes.other = bare // {
+        pkgs = import pkgs.path { system = otherSystem; };
+      };
+    }).config.home-manager.users.alice.programs.nook.sandboxes.other;
+
   # Plain `shell` and `packages` in defaults: warned about in a sandbox with
   # a `pkgs` of its own, or with `pkgs` from defaults, not otherwise.
   plainDefaults = {
@@ -300,6 +310,8 @@ let
       overriddenSandboxes.fresh._container.environment.etc ? nook-fresh-marker
       && lib.any (p: p.name or null == "nook-fresh-marker") overriddenSandboxes.fresh.packages
       && builtins.isString overriddenSandboxes.fresh._profile.drvPath;
+    guest-platform =
+      otherPlatform._container.nixpkgs.system == otherSystem;
   };
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in

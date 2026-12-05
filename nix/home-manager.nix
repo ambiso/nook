@@ -281,8 +281,8 @@ let
       ownPkgs = options.pkgs.highestPrio < (lib.mkOptionDefault null).priority;
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
-      guestUtils = import "${pkgs.path}/nixos/lib/utils.nix" {
-        lib = pkgs.lib;
+      guestUtils = import "${sandboxPkgs.path}/nixos/lib/utils.nix" {
+        lib = sandboxPkgs.lib;
         pkgs = container.pkgs;
         config = container;
       };
@@ -631,10 +631,12 @@ let
               ln -s ${nixLog}/bin/nix-log "$out/bin/nix-log"
             ''}
           '';
+      # The guest is evaluated with the NixOS modules and platform of its
+      # package set, which may come from another nixpkgs than the owner's.
       container =
-        (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+        (import "${sandboxPkgs.path}/nixos/lib/eval-config.nix" {
           pkgs = sandboxPkgs;
-          system = pkgs.stdenv.hostPlatform.system;
+          system = sandboxPkgs.stdenv.hostPlatform.system;
           specialArgs = {
             inherit
               username
@@ -874,8 +876,10 @@ let
             Manager) is built from it, and `shell` and `packages` definitions
             written as functions get it (`packages = pkgs: [ pkgs.my-tool ]`).
             nook uses it as given; its platform, config and overlays are
-            yours to choose. Set it in `programs.nook.defaults` with
-            `lib.mkDefault` for a sandbox's own value to replace it. The
+            yours to choose, and the guest system is evaluated with the NixOS
+            modules of its nixpkgs (`pkgs.path`) for its platform. Set it in
+            `programs.nook.defaults` with `lib.mkDefault` for a sandbox's own
+            value to replace it as a whole. The
             `pkgs` argument of this sandbox's modules stays the owner's, so
             `imports` may depend on it.
           '';

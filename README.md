@@ -239,7 +239,8 @@ Manager's own and holds the guest username.
 Sandboxes use the host user's `pkgs` by default. Set `pkgs` to give a sandbox
 a package set of your own; it builds its guest system and its Home Manager
 configuration, but not the host. nook uses it as given: its platform, config
-and overlays are yours to choose. For its `shell` and `packages` to use it,
+and overlays are yours to choose, and the guest system is evaluated with the
+NixOS modules of its nixpkgs (`pkgs.path`) for its platform. For its `shell` and `packages` to use it,
 define those as functions of the sandbox's package set:
 
 ```nix
@@ -268,7 +269,16 @@ works. The `pkgs` argument of a sandbox's own modules stays the host user's, so
 
 Set `programs.nook.defaults.pkgs = lib.mkDefault (import inputs.nixpkgs { … })`
 for every sandbox; a sandbox that sets its own `pkgs` uses that instead. A
-package set of its own costs one more nixpkgs evaluation; packages that come
+sandbox's `pkgs` replaces the default's as a whole, so a sandbox that needs
+overlays shared by every sandbox and some of its own composes them:
+
+```nix
+programs.nook.defaults.pkgs = lib.mkDefault (pkgs.extend sharedOverlay);
+programs.nook.sandboxes.dev.pkgs =
+  pkgs.extend (lib.composeManyExtensions [ sharedOverlay devOverlay ]);
+```
+
+A package set of its own costs one more nixpkgs evaluation; packages that come
 out the same as the host's are the same store paths.
 
 #### Settings of your own
