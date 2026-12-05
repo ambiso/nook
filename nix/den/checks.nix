@@ -344,6 +344,9 @@ let
     }).config.flake;
 
   myHost = flake.nixosConfigurations.my-host.config;
+  # my-host is x86_64-linux, whatever system a check is evaluated for: its
+  # packages are from its own pkgs, not the check's.
+  myHostPkgs = flake.nixosConfigurations.my-host.pkgs;
   pi = flake.nixosConfigurations.pi.config;
   plain = flake.nixosConfigurations.plain.config;
   srv = flake.nixosConfigurations.srv.config;
@@ -389,7 +392,7 @@ in
     sandbox-binding = guest.environment.etc.sandbox-name.text == "steam";
     fanned-out-host-part = guest.environment.etc.game.text == "from-user";
     guest-home = guestHome.home.file.game.text == "game";
-    guest-user-packages = lib.elem pkgs.hello guest.users.users.alice.packages;
+    guest-user-packages = lib.elem myHostPkgs.hello guest.users.users.alice.packages;
     owner-aspect-on-real-host = myHost.home-manager.users.alice.home.file ? owner-only;
     owner-aspect-stays-out = !(guestHome.home.file ? owner-only);
     profile-evaluates = steam._profile ? drvPath && builtins.isString steam._profile.drvPath;
@@ -404,7 +407,7 @@ in
     schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
     schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
     home-manager-folded = steam.homeManager;
-    module-args = steam.shell == pkgs.bashInteractive;
+    module-args = steam.shell == myHostPkgs.bashInteractive;
     owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
     den-and-module-args = steam.environment.SANDBOX_NAME == "STEAM";
     # The validator's own definition adds no warning; a module's reaches
