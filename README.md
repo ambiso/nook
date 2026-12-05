@@ -236,6 +236,35 @@ modules once per successful generation in each instance's home. Guest modules
 receive the profile's name as `profileName`; their `name` argument is Home
 Manager's own and holds the guest username.
 
+#### Settings of your own
+
+A sandbox can declare options of its own, in `defaults` for every sandbox.
+They can set nook's options, and your host configuration can read them. nook
+changes nothing on the host for a sandbox, so this is how a sandbox asks for
+something there. For example, a port that pasta forwards into the sandbox and
+the host opens in its firewall:
+
+```nix
+# Home Manager: every sandbox has `ports.udp`, which pasta forwards.
+programs.nook.defaults = { config, lib, ... }: {
+  options.ports.udp = lib.mkOption {
+    type = lib.types.listOf lib.types.port;
+    default = [ ];
+  };
+  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) config.ports.udp;
+};
+programs.nook.sandboxes.steam.ports.udp = [ 50509 ];
+
+# NixOS: the host opens the ports of alice's sandboxes.
+networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp) (
+  lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
+);
+```
+
+Definitions from several modules merge by the option's type, as anywhere in
+NixOS. The host's read is yours to write, so nothing on the host depends on the
+sandboxes unless your configuration says so.
+
 Nix-enabled sandboxes can read the host's retained build logs by default:
 
 ```nix
@@ -702,7 +731,9 @@ Networking uses a separate namespace and pasta. Guest loopback is independent
 of host loopback, and automatic port forwarding is disabled in both directions.
 `networkArgs` adds options after those safe defaults, so an explicit mapping
 does not re-enable pasta's automatic forwarding for unrelated protocols or
-directions. Use `network = false` to disable network access. See
+directions. nook doesn't open ports in the host's firewall; see
+[Settings of your own](#settings-of-your-own) for a sandbox that asks the host
+to. Use `network = false` to disable network access. See
 [architecture and configuration](docs/architecture.md) for the D-Bus policies,
 storage model, permissions, and troubleshooting commands.
 
