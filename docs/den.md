@@ -310,7 +310,9 @@ as anywhere in NixOS.
 The firewall rule opens the port on the host for good, whether or not the
 sandbox runs; pasta listens on it while an instance runs. Every instance
 forwards the same host port, so run one instance at a time: for UDP, several
-can bind the port, but each packet reaches only one of them.
+can bind the port, but each packet reaches only one of them. The same holds for
+two different sandboxes that declare the same port; the example doesn't check
+for that, so add a check if your configuration needs one.
 
 ## What aspects see in a sandbox
 
@@ -328,7 +330,9 @@ Three entities are in scope, so aspects choose by their arguments:
     it is the user den binds for the home.
   - `sandbox.ownerHost` is the real host it runs on. For a standalone home,
     it is den's record (`{ name, system }`) of the host named by `user@host`,
-    or `null`.
+    or `null`. That record is the stub den itself binds as the home's `host`:
+    it has no class, users or settings, so read its attributes with `or` or
+    `?`.
 
 `host` and `user` stay the guest's own. A sandbox that should depend on where
 it runs asks its owner:

@@ -280,7 +280,9 @@ In this example, the firewall rule opens the port on the host for good, whether
 or not the sandbox runs. pasta listens on the port while an instance of the
 sandbox runs. Every instance forwards the same host port, so run one instance
 at a time: for UDP, several can bind the port, but each packet reaches only one
-of them.
+of them. The same holds for two different sandboxes that declare the same
+port; the example doesn't check for that, so add a check if your configuration
+needs one.
 
 Nix-enabled sandboxes can read the host's retained build logs by default:
 

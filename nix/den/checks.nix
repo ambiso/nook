@@ -336,6 +336,7 @@ let
   myHost = flake.nixosConfigurations.my-host.config;
   pi = flake.nixosConfigurations.pi.config;
   plain = flake.nixosConfigurations.plain.config;
+  srv = flake.nixosConfigurations.srv.config;
   carol = flake.homeConfigurations.carol.config;
   dave = flake.homeConfigurations.dave.config;
   gina = flake.homeConfigurations."gina@archbox".config;
@@ -533,7 +534,6 @@ in
 
   den-owner-home =
     let
-      srv = flake.nixosConfigurations.srv.config;
       srvGuest = srv.home-manager.users.hana.programs.nook.sandboxes.steam._container;
     in
     expect "owner-home" {
@@ -560,7 +560,11 @@ in
         "50509"
         "6000"
       ];
-    not-other-hosts = !(lib.elem 50509 plain.networking.firewall.allowedUDPPorts);
+    # srv's hana has nook on and a steam with 50509, but only alice's steam
+    # has 6000: srv reads its own users' sandboxes, not other hosts'.
+    not-other-hosts =
+      lib.elem 50509 srv.networking.firewall.allowedUDPPorts
+      && !(lib.elem 6000 srv.networking.firewall.allowedUDPPorts);
     # kai's steam has 50509, but kai has nook off.
     not-with-nook-off =
       !(lib.elem 50509 flake.nixosConfigurations.vault.config.networking.firewall.allowedUDPPorts);
