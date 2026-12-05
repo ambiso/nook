@@ -702,7 +702,17 @@ Networking uses a separate namespace and pasta. Guest loopback is independent
 of host loopback, and automatic port forwarding is disabled in both directions.
 `networkArgs` adds options after those safe defaults, so an explicit mapping
 does not re-enable pasta's automatic forwarding for unrelated protocols or
-directions. Use `network = false` to disable network access. See
+directions. `forwardPorts` forwards host ports into the sandbox, and on a
+NixOS host can open them in the firewall too:
+
+```nix
+sandboxes.steam.forwardPorts = [
+  { protocol = "udp"; port = 50509; openFirewall = true; }
+];
+```
+
+That's the only way a sandbox opens a port on its host; a standalone Home
+Manager host's firewall is yours to configure. Use `network = false` to disable network access. See
 [architecture and configuration](docs/architecture.md) for the D-Bus policies,
 storage model, permissions, and troubleshooting commands.
 

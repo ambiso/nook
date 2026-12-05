@@ -97,6 +97,10 @@
             pkgs = pkgsFor system;
             inherit home-manager;
           };
+          forward-ports = import ./tests/forward-ports.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
           arch-host-profile = import ./tests/arch-host-profile.nix {
             pkgs = pkgsFor system;
             inherit home-manager;

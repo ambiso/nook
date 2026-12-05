@@ -116,6 +116,21 @@ in
         }
       ) users
     );
+    # Ports the users' sandboxes forward from the host with openFirewall.
+    networking.firewall =
+      let
+        opened =
+          protocol:
+          map (forward: forward.port) (
+            lib.filter (forward: forward.openFirewall && forward.protocol == protocol) (
+              lib.concatMap (p: p.profile.forwardPorts) profiles
+            )
+          );
+      in
+      {
+        allowedTCPPorts = opened "tcp";
+        allowedUDPPorts = opened "udp";
+      };
     security.polkit.enable = lib.mkIf (profiles != [ ]) true;
     xdg.portal.enable = lib.mkIf (lib.any (
       p: p.profile.portals || p.profile.inheritAppearance

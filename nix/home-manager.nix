@@ -239,6 +239,14 @@ let
         "--udp-ns"
         "none"
       ];
+      # pasta's host-to-guest forwards for `forwardPorts`, after the defaults
+      # (which they replace for their protocol) and before `networkArgs`.
+      forwardPortArgs = lib.concatMap (forward: [
+        "--${forward.protocol}-ports"
+        "${lib.optionalString (forward.address != null) "${forward.address}/"}${toString forward.port}${
+          lib.optionalString (forward.guestPort != null) ":${toString forward.guestPort}"
+        }"
+      ]) cfg.forwardPorts;
       homeManagerEnabled = cfg.homeManager;
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
@@ -779,7 +787,9 @@ let
         ln -s ${pkgs.writeText "session-bus-rules" (lib.concatStringsSep "\n" (lib.unique sessionRules))} "$out/session-rules"
         ln -s ${pkgs.writeText "system-bus-rules" (lib.concatStringsSep "\n" (rules cfg.systemBusPolicies))} "$out/system-rules"
         ln -s ${
-          pkgs.writeText "pasta-options" (lib.concatStringsSep "\n" (defaultNetworkArgs ++ cfg.networkArgs))
+          pkgs.writeText "pasta-options" (
+            lib.concatStringsSep "\n" (defaultNetworkArgs ++ forwardPortArgs ++ cfg.networkArgs)
+          )
         } "$out/pasta"
       '';
     in
@@ -896,6 +906,52 @@ let
         network = lib.mkOption {
           type = types.bool;
           default = true;
+        };
+        forwardPorts = lib.mkOption {
+          type = types.listOf (
+            types.submodule {
+              options = {
+                protocol = lib.mkOption {
+                  type = types.enum [
+                    "tcp"
+                    "udp"
+                  ];
+                  description = "Protocol of the forwarded port.";
+                };
+                port = lib.mkOption {
+                  type = types.port;
+                  description = "Port on the host.";
+                };
+                guestPort = lib.mkOption {
+                  type = types.nullOr types.port;
+                  default = null;
+                  description = "Port in the sandbox; the host port when null.";
+                };
+                address = lib.mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  example = "0.0.0.0";
+                  description = "Host address to listen on (pasta's `address[%interface]`); every address when null.";
+                };
+                openFirewall = lib.mkOption {
+                  type = types.bool;
+                  default = false;
+                  description = ''
+                    Open the host port in the firewall of a NixOS host (nook's
+                    NixOS module). A standalone Home Manager host's firewall
+                    isn't nook's to change.
+                  '';
+                };
+              };
+            }
+          );
+          default = [ ];
+          example = lib.literalExpression ''[ { protocol = "udp"; port = 50509; openFirewall = true; } ]'';
+          description = ''
+            Host ports forwarded into the sandbox by pasta, e.g. for an app in
+            the sandbox that other machines reach. Every instance of the sandbox
+            asks pasta for the same host ports.
+          '';
         };
         networkArgs = lib.mkOption {
           type = types.listOf types.str;
@@ -1320,6 +1376,10 @@ in
             {
               assertion = forwardedConflicts == [ ];
               message = "programs.nook.sandboxes.${name}.hostEnvironment cannot forward Nook runtime variables: ${lib.concatStringsSep ", " forwardedConflicts}";
+            }
+            {
+              assertion = sandbox.forwardPorts != [ ] -> sandbox.network;
+              message = "programs.nook.sandboxes.${name}.forwardPorts requires network.";
             }
             {
               assertion = sandbox.exportDesktopEntries -> sandbox.persistent;
