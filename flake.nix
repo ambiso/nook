@@ -97,7 +97,7 @@
             pkgs = pkgsFor system;
             inherit home-manager;
           };
-          sandbox-overlays = import ./tests/sandbox-overlays.nix {
+          sandbox-pkgs = import ./tests/sandbox-pkgs.nix {
             pkgs = pkgsFor system;
             inherit home-manager;
           };

@@ -236,30 +236,40 @@ modules once per successful generation in each instance's home. Guest modules
 receive the profile's name as `profileName`; their `name` argument is Home
 Manager's own and holds the guest username.
 
-Sandboxes use the host user's `pkgs`. A sandbox can add nixpkgs overlays of its
-own, which reach its guest system and its Home Manager configuration, but not
-the host. For its `shell` and `packages` to use them, define those as
-functions of the sandbox's package set:
+Sandboxes use the host user's `pkgs` by default. Set `pkgs` to give a sandbox
+a package set of your own; it builds its guest system and its Home Manager
+configuration, but not the host. nook uses it as given: its platform, config
+and overlays are yours to choose. For its `shell` and `packages` to use it,
+define those as functions of the sandbox's package set:
 
 ```nix
 programs.nook.sandboxes.dev = {
-  overlays = [ (final: prev: { my-tool = prev.callPackage ./my-tool.nix { }; }) ];
+  pkgs = import inputs.nixpkgs {
+    system = "x86_64-linux";
+    config.allowUnfree = true;
+    overlays = [ (final: prev: { my-tool = prev.callPackage ./my-tool.nix { }; }) ];
+  };
   packages = pkgs: [ pkgs.my-tool ];
   shell = pkgs: pkgs.zsh;
 };
 ```
 
-Plain values (`packages = [ pkgs.git ]`, `shell = pkgs.zsh`) keep working and
-use whatever `pkgs` they were written with; in a sandbox with overlays, nook
-warns about each one, since it misses them. Either way, the options' values are
-what they always were: `packages` is the list and `shell` the package, so
-`config.programs.nook.sandboxes.dev.packages ++ [ pkgs.git ]` still works. The
-`pkgs` argument of a sandbox's own modules stays the host user's, so `imports`
-may depend on it.
+A fresh import like this one has none of the host's overlays, so an overlay
+the guest system sets as well (`nixpkgs.overlays` in `nixosModules`) applies
+once. `pkgs = pkgs.extend overlay` builds on the host's instead.
 
-Set `programs.nook.defaults.overlays` for every sandbox. Overlaid packages are
-evaluated per sandbox and may differ from the host's in the store; a sandbox
-without overlays shares the host's `pkgs` as before.
+Plain values (`packages = [ pkgs.git ]`, `shell = pkgs.zsh`) keep working and
+use whatever `pkgs` they were written with; in a sandbox with a `pkgs` of its
+own, nook warns about each one, since it misses it. Either way, the options'
+values are what they always were: `packages` is the list and `shell` the
+package, so `config.programs.nook.sandboxes.dev.packages ++ [ pkgs.git ]` still
+works. The `pkgs` argument of a sandbox's own modules stays the host user's, so
+`imports` may depend on it.
+
+Set `programs.nook.defaults.pkgs = lib.mkDefault (import inputs.nixpkgs { … })`
+for every sandbox; a sandbox that sets its own `pkgs` uses that instead. A
+package set of its own costs one more nixpkgs evaluation; packages that come
+out the same as the host's are the same store paths.
 
 #### Settings of your own
 
