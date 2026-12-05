@@ -143,11 +143,14 @@ let
         {
           # On a NixOS host, nook's NixOS module adds the Home Manager module.
           imports = lib.optional standalone self.homeManagerModules.default;
-          # The `warnings` of den's sandboxes (below), with the owner's.
-          warnings = lib.concatLists (
-            lib.mapAttrsToList (
-              name: sandbox: map (warning: "programs.nook.sandboxes.${name}: ${warning}") sandbox.warnings
-            ) (lib.intersectAttrs sandboxes config.programs.nook.sandboxes)
+          # The `warnings` of den's sandboxes (below), with the owner's. With
+          # nook off, its sandboxes aren't evaluated, so neither are these.
+          warnings = lib.mkIf config.programs.nook.enable (
+            lib.concatLists (
+              lib.mapAttrsToList (
+                name: sandbox: map (warning: "programs.nook.sandboxes.${name}: ${warning}") sandbox.warnings
+              ) (lib.intersectAttrs sandboxes config.programs.nook.sandboxes)
+            )
           );
           programs.nook = {
             enable = true;
@@ -173,16 +176,15 @@ let
                   # collision validator, which defines `warnings`. Declared
                   # here, for den's sandboxes only: in plain nook the name is
                   # the configuration's own (`defaults` can declare it).
+                  #
+                  # Only its type, so it merges with a configuration's own
+                  # declaration of the same type (as den's validator needed
+                  # before this one); the empty default is a definition.
                   {
                     options.warnings = lib.mkOption {
                       type = lib.types.listOf lib.types.str;
-                      default = [ ];
-                      internal = true;
-                      description = ''
-                        Warnings from this sandbox's `nook` modules, shown
-                        with the owner's Home Manager warnings.
-                      '';
                     };
+                    config.warnings = lib.mkOptionDefault [ ];
                   }
                 ];
                 _module.args.ownerConfig = config;

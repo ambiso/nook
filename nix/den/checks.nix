@@ -263,6 +263,24 @@ let
         sandboxes.steam = { };
       };
       den.aspects.kai.homeManager.programs.nook.enable = lib.mkForce false;
+      # With nook off, kai's sandboxes aren't evaluated: `stale` sets an
+      # option no sandbox declares, and tiny's warning doesn't reach kai.
+      den.hosts.x86_64-linux.vault.users.kai.sandboxes = {
+        stale = { };
+        tiny = { };
+      };
+      den.aspects."nook:stale".nook.removedOption = true;
+
+      # erin declares `warnings` in programs.nook.defaults, as den's
+      # validator needed: it merges with the den integration's declaration.
+      den.aspects.erin.homeManager.programs.nook.defaults =
+        { lib, ... }:
+        {
+          options.warnings = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+          };
+        };
 
       # An owner whose home isn't /home/<name>: the guest account and its
       # home follow the owner, not define-user's default.
@@ -399,22 +417,37 @@ in
     real-host-is-not-sandbox = !(myHost.environment.etc ? is-sandbox);
   };
 
-  den-nook-class = expect "nook-class" {
-    from-user-side = steam.startX;
-    # dev fans out the same aspect but doesn't admit its user.
-    user-side-needs-admission = !myHostSandboxes.dev.startX;
-    from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
-    schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
-    schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
-    home-manager-folded = steam.homeManager;
-    module-args = steam.shell == myHostPkgs.bashInteractive;
-    owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
-    den-and-module-args = steam.environment.SANDBOX_NAME == "STEAM";
-    # The validator's own definition adds no warning; a module's reaches
-    # the owner's Home Manager warnings.
-    no-validator-warnings = steam._warnings == [ ];
-    sandbox-warnings = lib.elem "programs.nook.sandboxes.tiny: tiny warns" myHost.home-manager.users.alice.warnings;
-  };
+  den-nook-class =
+    let
+      erinSteam = myHost.home-manager.users.erin.programs.nook.sandboxes.steam;
+    in
+    expect "nook-class" {
+      from-user-side = steam.startX;
+      # dev fans out the same aspect but doesn't admit its user.
+      user-side-needs-admission = !myHostSandboxes.dev.startX;
+      from-schema-includes = steam.podman && myHostSandboxes.dev.podman;
+      schema-include-includes = guest.environment.etc.every-sandbox.text == "system";
+      schema-include-fan-out = guestHome.home.file.every-sandbox.text == "user";
+      home-manager-folded = steam.homeManager;
+      module-args = steam.shell == myHostPkgs.bashInteractive;
+      owner-config = myHostSandboxes.dev.environment.OWNER_HOME == "/home/alice";
+      den-and-module-args = steam.environment.SANDBOX_NAME == "STEAM";
+      # The validator's own definition adds no warning; a module's reaches
+      # the owner's Home Manager warnings.
+      no-validator-warnings = steam.warnings == [ ];
+      sandbox-warnings = lib.elem "programs.nook.sandboxes.tiny: tiny warns" myHost.home-manager.users.alice.warnings;
+      # erin's own declaration of `warnings` merges with den's.
+      own-warnings-declaration =
+        erinSteam.environment.SANDBOX_NAME == "STEAM" && erinSteam.warnings == [ ];
+      # kai has nook off: neither its stale sandbox nor tiny's warning reaches
+      # kai's or the host's warnings.
+      no-warnings-with-nook-off =
+        let
+          vault = flake.nixosConfigurations.vault.config;
+          isTiny = lib.hasInfix "tiny warns";
+        in
+        !(lib.any isTiny vault.home-manager.users.kai.warnings) && !(lib.any isTiny vault.warnings);
+    };
 
   den-defaults =
     let
