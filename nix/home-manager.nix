@@ -271,12 +271,23 @@ let
         "none"
       ];
       homeManagerEnabled = cfg.homeManager;
-      # The owner's pkgs with this sandbox's overlays, for the guest system
-      # (and its Home Manager), `shell` and `packages`. Without
-      # overlays it is the owner's pkgs itself, so nothing is evaluated twice.
-      # nook's own helpers keep using the owner's pkgs.
+      # The sandbox's package set, for the guest system (and its Home
+      # Manager), `shell` and `packages`: the owner's pkgs with this sandbox's
+      # overlays (without overlays the owner's pkgs itself, so nothing is
+      # evaluated twice), or with `inheritPkgs = false` a nixpkgs instance of
+      # its own from the same nixpkgs, without the owner's overlays. nook's
+      # own helpers keep using the owner's pkgs.
       sandboxPkgs =
-        if cfg.overlays == [ ] then pkgs else pkgs.extend (lib.composeManyExtensions cfg.overlays);
+        if !cfg.inheritPkgs then
+          import pkgs.path {
+            localSystem = pkgs.stdenv.hostPlatform;
+            config = cfg.nixpkgsConfig;
+            inherit (cfg) overlays;
+          }
+        else if cfg.overlays == [ ] then
+          pkgs
+        else
+          pkgs.extend (lib.composeManyExtensions cfg.overlays);
       nixEnabled = cfg.nix || cfg.nixBuildLogs;
 
       guestUtils = import "${pkgs.path}/nixos/lib/utils.nix" {
@@ -870,11 +881,37 @@ let
           example = lib.literalExpression "[ (final: prev: { hello = prev.hello.override { }; }) ]";
           description = ''
             nixpkgs overlays for this sandbox, applied on top of the owner's
-            pkgs. They reach the guest system (and its Home Manager) and the
+            pkgs (or, with `inheritPkgs = false`, of the sandbox's own
+            nixpkgs). They reach the guest system (and its Home Manager) and the
             package set that `shell` and `packages` definitions written as
             functions get (`packages = pkgs: [ pkgs.my-tool ]`). The `pkgs` argument of this
             sandbox's modules stays the owner's pkgs, so `imports` may depend
             on it. Set `programs.nook.defaults.overlays` for every sandbox.
+          '';
+        };
+        inheritPkgs = lib.mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Build the sandbox's package set on the owner's pkgs, which have
+            the owner's overlays (from the host with `useGlobalPkgs`). When
+            false, the sandbox gets a nixpkgs instance of its own, from the
+            same nixpkgs (`pkgs.path`) and platform, with `nixpkgsConfig` and
+            only its own `overlays`; overlays the guest system sets
+            (`nixpkgs.overlays` in `nixosModules`) then apply once, not on
+            top of the host's. It costs one more nixpkgs evaluation per
+            sandbox; packages that end up the same are the same store paths.
+          '';
+        };
+        nixpkgsConfig = lib.mkOption {
+          type = types.attrsOf types.anything;
+          default = pkgs.config;
+          defaultText = lib.literalExpression "pkgs.config";
+          description = ''
+            The nixpkgs config of the sandbox's own package set, with
+            `inheritPkgs = false` (ignored otherwise). The owner's by
+            default, so what the owner may install (unfree, insecure
+            packages) carries over.
           '';
         };
         nixosModules = lib.mkOption {

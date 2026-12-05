@@ -4,21 +4,23 @@
 # `packages` definitions keep working and are warned about only in a sandbox
 # with overlays. The options' values stay the package and the list. A sandbox
 # without overlays uses the owner's pkgs unchanged, and `pkgs` stays usable in
-# a sandbox's imports.
+# a sandbox's imports. With `inheritPkgs = false`, a sandbox has a nixpkgs of
+# its own, without the owner's overlays, and with the owner's config.
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
   marker = name: final: prev: { ${name} = prev.writeText name name; };
   # `nook` is programs.nook's definition, or a function of the Home Manager
-  # config that returns it.
-  evaluate =
-    nook:
+  # config that returns it; `ownerPkgs` the host's (and, with useGlobalPkgs,
+  # the owner's) pkgs.
+  evaluateWith =
+    ownerPkgs: nook:
     import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = pkgs.stdenv.hostPlatform.system;
       modules = [
         (import ../nix/nixos.nix { inherit home-manager; })
         {
-          nixpkgs.pkgs = pkgs;
+          nixpkgs.pkgs = ownerPkgs;
           system.stateVersion = "26.05";
           users.users.alice = {
             isNormalUser = true;
@@ -38,6 +40,7 @@ let
         }
       ];
     };
+  evaluate = evaluateWith pkgs;
   # A module of a sandbox that uses an overlaid package for its packages
   # and in the guest system.
   uses = name: {
@@ -163,6 +166,64 @@ let
   };
   defaultSandboxes = withDefaults.config.home-manager.users.alice.programs.nook.sandboxes;
 
+  # A sandbox's own nixpkgs (`inheritPkgs = false`). The owner's pkgs have
+  # an overlay that counts how often it applied, as a host overlay a guest
+  # module adds again would (stylix's); and a config value of their own.
+  counting = _final: prev: { nook-overlay-count = (prev.nook-overlay-count or 0) + 1; };
+  ownerPkgs = import pkgs.path {
+    localSystem = pkgs.stdenv.hostPlatform;
+    config.nook-test-config = "owner";
+    overlays = [
+      counting
+      (marker "nook-owner-marker")
+    ];
+  };
+  # The guest system adds the same overlay again, as stylix's module does.
+  # The guest reports its pkgs in /etc (the sandbox's _container is its
+  # config, not its evaluation).
+  reportsPkgs = {
+    gpu = false;
+    audio = false;
+    inheritAppearance = false;
+    nixosModules = [
+      (
+        { pkgs, ... }:
+        {
+          environment.etc.nook-pkgs.text = builtins.toJSON {
+            count = pkgs.nook-overlay-count or 0;
+            owner-marker = pkgs ? nook-owner-marker;
+            config = pkgs.config.nook-test-config or null;
+            hello = builtins.unsafeDiscardStringContext pkgs.hello.outPath;
+          };
+        }
+      )
+    ];
+  };
+  guestAddsCounting = {
+    imports = [ reportsPkgs ];
+    nixosModules = [ { nixpkgs.overlays = [ counting ]; } ];
+  };
+  ownPkgs = evaluateWith ownerPkgs {
+    sandboxes.inherited = guestAddsCounting;
+    sandboxes.own = {
+      imports = [ guestAddsCounting ];
+      inheritPkgs = false;
+    };
+    sandboxes.own-with-overlay = {
+      imports = [ (uses "nook-overlay-marker") ];
+      inheritPkgs = false;
+      overlays = [ (marker "nook-overlay-marker") ];
+    };
+    sandboxes.own-config = {
+      imports = [ reportsPkgs ];
+      inheritPkgs = false;
+      nixpkgsConfig.nook-test-config = "sandbox";
+    };
+  };
+  ownSandboxes = ownPkgs.config.home-manager.users.alice.programs.nook.sandboxes;
+  guestPkgs =
+    sandbox: builtins.fromJSON ownSandboxes.${sandbox}._container.environment.etc.nook-pkgs.text;
+
   cases = {
     guest-system = guest.environment.etc ? nook-overlay-marker;
     values-are-packages =
@@ -221,6 +282,18 @@ let
     defaults-every-sandbox =
       defaultSandboxes.one._container.environment.etc ? nook-default-marker
       && defaultSandboxes.two._container.environment.etc ? nook-default-marker;
+    # The owner's pkgs, with their overlays: a guest overlay that is also
+    # the owner's applies twice.
+    inherit-pkgs-default = (guestPkgs "inherited").count == 2 && (guestPkgs "inherited").owner-marker;
+    own-pkgs-without-owner-overlays = !(guestPkgs "own").owner-marker;
+    own-pkgs-guest-overlay-once = (guestPkgs "own").count == 1;
+    own-pkgs-own-overlays =
+      ownSandboxes.own-with-overlay._container.environment.etc ? nook-overlay-marker
+      && lib.any (p: p.name or null == "nook-overlay-marker") ownSandboxes.own-with-overlay.packages;
+    own-pkgs-owner-config = (guestPkgs "own").config == "owner";
+    own-pkgs-config = (guestPkgs "own-config").config == "sandbox";
+    own-pkgs-profile-evaluates = builtins.isString ownSandboxes.own-with-overlay._profile.drvPath;
+    own-pkgs-same-store-paths = (guestPkgs "own").hello == ownerPkgs.hello.outPath;
   };
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 in
