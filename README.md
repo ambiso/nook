@@ -248,22 +248,34 @@ the host opens in its firewall:
 # Home Manager: every sandbox has `ports.udp`, which pasta forwards.
 programs.nook.defaults = { config, lib, ... }: {
   options.ports.udp = lib.mkOption {
-    type = lib.types.listOf lib.types.port;
+    # pasta refuses port 0.
+    type = lib.types.listOf (lib.types.ints.between 1 65535);
     default = [ ];
   };
-  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) config.ports.udp;
+  # Once each: pasta refuses the same port twice.
+  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) (
+    lib.unique config.ports.udp
+  );
 };
 programs.nook.sandboxes.steam.ports.udp = [ 50509 ];
 
-# NixOS: the host opens the ports of alice's sandboxes.
+# NixOS: the host opens the ports of alice's sandboxes that have a network.
 networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp) (
-  lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
+  lib.filter (sandbox: sandbox.network) (
+    lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
+  )
 );
 ```
 
 Definitions from several modules merge by the option's type, as anywhere in
 NixOS. The host's read is yours to write, so nothing on the host depends on the
 sandboxes unless your configuration says so.
+
+In this example, the firewall rule opens the port on the host for good, whether
+or not the sandbox runs. pasta listens on the port while an instance of the
+sandbox runs. Every instance forwards the same host port, so run one instance
+at a time: for UDP, several can bind the port, but each packet reaches only one
+of them.
 
 Nix-enabled sandboxes can read the host's retained build logs by default:
 

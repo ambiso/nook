@@ -95,7 +95,10 @@ let
         homeManager.home.file.alice-steam.text = "alice";
         nixos.environment.etc.alice-steam.text = "alice";
         # sandbox options, below
-        nook.ports.udp = [ 6000 ];
+        nook.ports.udp = [
+          6000
+          50509
+        ];
       };
 
       den.aspects."nook:steam" = {
@@ -177,20 +180,22 @@ let
         { config, lib, ... }:
         {
           options.ports.udp = lib.mkOption {
-            type = lib.types.listOf lib.types.port;
+            type = lib.types.listOf (lib.types.ints.between 1 65535);
             default = [ ];
           };
           config.networkArgs = lib.concatMap (port: [
             "--udp-ports"
             (toString port)
-          ]) config.ports.udp;
+          ]) (lib.unique config.ports.udp);
         };
       den.aspects.sandbox-firewall.nixos =
         { config, lib, ... }:
         {
           networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp or [ ]) (
-            lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
-              lib.attrValues config.home-manager.users
+            lib.filter (sandbox: sandbox.network) (
+              lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
+                lib.attrValues (config.home-manager.users or { })
+              )
             )
           );
         };
@@ -511,15 +516,18 @@ in
     };
 
   den-sandbox-options = expect "sandbox-options" {
-    # From the sandbox and its user, merged; and read by the owner's host.
+    # From the sandbox and its user, merged (50509 from both); and read by the
+    # owner's host.
     merged =
       lib.sort lib.lessThan steam.ports.udp == [
         6000
+        50509
         50509
       ];
     host-reads-them =
       lib.elem 50509 myHost.networking.firewall.allowedUDPPorts
       && lib.elem 6000 myHost.networking.firewall.allowedUDPPorts;
+    # Once each.
     forwarded =
       lib.sort lib.lessThan (builtins.filter (arg: arg != "--udp-ports") steam.networkArgs) == [
         "50509"
@@ -527,6 +535,9 @@ in
       ];
     not-other-hosts = !(lib.elem 50509 plain.networking.firewall.allowedUDPPorts);
     unset-default = myHostSandboxes.dev.ports.udp == [ ] && myHostSandboxes.dev.networkArgs == [ ];
+    # The aspect also runs in guests; tiny's has no Home Manager.
+    guest-without-home-manager =
+      myHostSandboxes.tiny._container.networking.firewall.allowedUDPPorts == [ ];
   };
 
   den-home = expect "home" {

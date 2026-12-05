@@ -1,6 +1,7 @@
 # The README's "Settings of your own": an option every sandbox declares in
-# `defaults`, which sets nook's networkArgs (pasta forwards the port) and which
-# the host's configuration reads (its firewall opens the port).
+# `defaults`, which sets nook's networkArgs (pasta forwards the port, once) and
+# which the host's configuration reads (its firewall opens the ports of the
+# sandboxes that have a network).
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
@@ -9,7 +10,8 @@ let
     audio = false;
     inheritAppearance = false;
   };
-  host =
+  evaluate =
+    sandboxes:
     (import "${pkgs.path}/nixos/lib/eval-config.nix" {
       system = pkgs.stdenv.hostPlatform.system;
       modules = [
@@ -25,7 +27,9 @@ let
             };
             users.groups.alice = { };
             networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp) (
-              lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
+              lib.filter (sandbox: sandbox.network) (
+                lib.attrValues config.home-manager.users.alice.programs.nook.sandboxes
+              )
             );
             home-manager.users.alice = {
               home.stateVersion = "26.05";
@@ -35,46 +39,74 @@ let
                   { config, lib, ... }:
                   {
                     options.ports.udp = lib.mkOption {
-                      type = lib.types.listOf lib.types.port;
+                      type = lib.types.listOf (lib.types.ints.between 1 65535);
                       default = [ ];
                     };
                     config.networkArgs = lib.concatMap (port: [
                       "--udp-ports"
                       (toString port)
-                    ]) config.ports.udp;
+                    ]) (lib.unique config.ports.udp);
                   };
-                sandboxes.steam = sandbox // {
-                  ports.udp = [ 50509 ];
-                };
-                # A second definition merges into the list.
-                sandboxes.dev = {
-                  imports = [
-                    sandbox
-                    { ports.udp = [ 6000 ]; }
-                  ];
-                  ports.udp = [ 6001 ];
-                };
-                sandboxes.plain = sandbox;
+                inherit sandboxes;
               };
             };
           }
         )
       ];
     }).config;
+
+  host = evaluate {
+    steam = sandbox // {
+      ports.udp = [ 50509 ];
+    };
+    # Two definitions merge into the list; a port both name is forwarded once.
+    dev = {
+      imports = [
+        sandbox
+        { ports.udp = [ 6000 ]; }
+      ];
+      ports.udp = [
+        6000
+        6001
+      ];
+    };
+    # Without a network, nothing is forwarded or opened.
+    offline = sandbox // {
+      network = false;
+      ports.udp = [ 7000 ];
+    };
+    plain = sandbox;
+  };
   sandboxes = host.home-manager.users.alice.programs.nook.sandboxes;
+
+  # pasta refuses port 0, so the option does too.
+  refusesPortZero =
+    !(builtins.tryEval (
+      builtins.deepSeq
+        (evaluate {
+          dev = sandbox // {
+            ports.udp = [ 0 ];
+          };
+        }).home-manager.users.alice.programs.nook.sandboxes.dev.ports.udp
+        true
+    )).success;
 in
 assert
-  lib.sort lib.lessThan host.networking.firewall.allowedUDPPorts == [
+  lib.sort lib.lessThan (lib.unique host.networking.firewall.allowedUDPPorts) == [
     6000
     6001
     50509
   ];
+assert !(lib.elem 7000 host.networking.firewall.allowedUDPPorts);
 assert
-  sandboxes.steam.networkArgs == [
+  sandboxes.dev.networkArgs == [
     "--udp-ports"
-    "50509"
+    "6000"
+    "--udp-ports"
+    "6001"
   ];
 assert sandboxes.plain.networkArgs == [ ];
+assert refusesPortZero;
 pkgs.runCommand "sandbox-options" { } ''
   # pasta gets the forward after nook's defaults (the file has no trailing
   # newline).

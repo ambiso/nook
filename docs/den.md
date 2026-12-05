@@ -267,10 +267,14 @@ opens in its firewall:
 den.schema.sandbox.includes = [ den.aspects.sandbox-ports ];
 den.aspects.sandbox-ports.nook = { config, lib, ... }: {
   options.ports.udp = lib.mkOption {
-    type = lib.types.listOf lib.types.port;
+    # pasta refuses port 0.
+    type = lib.types.listOf (lib.types.ints.between 1 65535);
     default = [ ];
   };
-  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) config.ports.udp;
+  # Once each: pasta refuses the same port twice.
+  config.networkArgs = lib.concatMap (port: [ "--udp-ports" (toString port) ]) (
+    lib.unique config.ports.udp
+  );
 };
 
 # An aspect carries its port into any sandbox.
@@ -279,12 +283,16 @@ den.aspects.vtubing = {
   nook.ports.udp = [ 50509 ];
 };
 
-# Every host opens the ports of its users' sandboxes.
+# Every host opens the ports of its users' sandboxes that have a network.
+# den.schema.host.includes reaches the guests too, which may have no Home
+# Manager (and whose users own no sandboxes).
 den.schema.host.includes = [ den.aspects.sandbox-firewall ];
 den.aspects.sandbox-firewall.nixos = { config, lib, ... }: {
   networking.firewall.allowedUDPPorts = lib.concatMap (sandbox: sandbox.ports.udp or [ ]) (
-    lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
-      lib.attrValues config.home-manager.users
+    lib.filter (sandbox: sandbox.network) (
+      lib.concatMap (user: lib.attrValues (user.programs.nook.sandboxes or { })) (
+        lib.attrValues (config.home-manager.users or { })
+      )
     )
   );
 };
@@ -293,6 +301,11 @@ den.aspects.sandbox-firewall.nixos = { config, lib, ... }: {
 Definitions from several aspects merge by the option's type (here the lists
 add up). An option is declared once; declaring it in two aspects is an error,
 as anywhere in NixOS.
+
+The firewall rule opens the port on the host for good, whether or not the
+sandbox runs; pasta listens on it while an instance runs. Every instance
+forwards the same host port, so run one instance at a time: for UDP, several
+can bind the port, but each packet reaches only one of them.
 
 ## What aspects see in a sandbox
 
