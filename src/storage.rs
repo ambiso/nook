@@ -20,14 +20,30 @@ pub fn open_beneath(root_path: &Path, relative: &Path) -> Result<File> {
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    Ok(File::from(openat2(
-        &root,
-        relative,
-        OFlags::PATH | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    )?))
+    // Following symlinks, the path can reach `..` (a link to `../x`). The
+    // kernel then refuses with EAGAIN whenever a rename or mount anywhere on
+    // the system races the lookup, because it cannot prove that `..` stayed
+    // beneath the anchor, and documents a retry as the answer. The other
+    // openat2 calls here and in desktop.rs forbid symlinks and pass no `..`,
+    // so they never get EAGAIN.
+    let mut attempts = 0;
+    loop {
+        match openat2(
+            &root,
+            relative,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        ) {
+            Err(rustix::io::Errno::AGAIN) if attempts < MAX_LOOKUP_RETRIES => attempts += 1,
+            result => return Ok(File::from(result?)),
+        }
+    }
 }
+
+/// Bounds the EAGAIN retries of a lookup, so sustained rename or mount
+/// activity cannot spin forever; one retry almost always succeeds.
+const MAX_LOOKUP_RETRIES: u32 = 1024;
 
 /// Create and reopen a directory without following links or crossing mounts
 /// below the configured anchor. Call this with the sandbox owner's credentials
@@ -419,6 +435,41 @@ mod tests {
         assert!(open_beneath(&root, Path::new("Projects")).is_ok());
         assert!(open_beneath(&root, Path::new("escape")).is_err());
         assert!(open_beneath(&root, Path::new("../outside")).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "openat2 and threads racing the kernel's rename lock")]
+    fn concurrent_renames_do_not_fail_parent_links_beneath_the_anchor() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("home");
+        fs::create_dir_all(root.join("src/nixos")).unwrap();
+        fs::create_dir(root.join("links")).unwrap();
+        // Resolving `..` beneath an anchor makes the kernel check for any
+        // concurrent rename or mount, anywhere, and ask for a retry.
+        symlink("../src/nixos", root.join("links/nixos")).unwrap();
+        let churn = temporary.path().join("churn");
+        fs::write(&churn, "").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let renamer = {
+            let stop = stop.clone();
+            let (from, to) = (churn.clone(), temporary.path().join("churned"));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    fs::rename(&from, &to).unwrap();
+                    fs::rename(&to, &from).unwrap();
+                }
+            })
+        };
+        let failures = (0..20_000)
+            .filter(|_| open_beneath(&root, Path::new("links/nixos")).is_err())
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        renamer.join().unwrap();
+        assert_eq!(failures, 0);
     }
 
     #[test]
