@@ -188,7 +188,9 @@ def main():
                 timeout=15,
             )
             assert result.returncode == 1, result.stderr
-            assert "restricted to guest entry" in result.stderr, result.stderr
+            assert "restricted to authenticated user operations" in result.stderr, (
+                result.stderr
+            )
         for uid, gid in [
             (owner.pw_uid + 1, owner.pw_gid),
             (owner.pw_uid, owner.pw_gid + 1),

@@ -668,9 +668,10 @@ mod tests {
         let steam = visible_rows(&entries, &profiles, "STEAM");
         assert_eq!(steam[0].entry, 2);
         assert_eq!(steam[0].highlights, vec![0..5]);
-        for (query, parent_hits, child_hit) in
-            [("project", vec![], 2..9), ("dev n-pro", vec![0..3], 0..5)]
-        {
+        for (query, parent_hits, child_hit) in [
+            ("project", vec![], 2..9),
+            ("dev n-pro", std::iter::once(0..3).collect(), 0..5),
+        ] {
             assert_eq!(
                 visible_rows(&entries, &profiles, query),
                 [
