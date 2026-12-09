@@ -183,6 +183,41 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_before_its_question_ends_the_session() {
+        let unasked = "Completion failed: the guest answered a question it was not asked.";
+        // Before any question: it would otherwise be taken as the answer to
+        // the first one, whatever that turns out to be.
+        let mut early = fake_guest(|mut guest| {
+            guest.write_all(b"0\0planted\0\0").unwrap();
+            let _ = guest.read_to_end(&mut Vec::new());
+        });
+        assert_eq!(next(&mut early), Event::Ended(unasked.into()));
+        assert_eq!(early.next_event(), None);
+
+        // One record more than questions, the extra one ahead of the next.
+        let (read, questions) = mpsc::channel();
+        let mut ahead = fake_guest(move |mut guest| {
+            let mut asked = vec![0; 5];
+            guest.read_exact(&mut asked).unwrap();
+            read.send(asked).unwrap();
+            guest.write_all(b"0\0nixos\0\0").unwrap();
+            guest.write_all(b"0\0planted\0\0").unwrap();
+            let _ = guest.read_to_end(&mut Vec::new());
+        });
+        assert_eq!(ahead.ask(Path::new("/etc")), Ok(1));
+        assert_eq!(questions.recv().unwrap(), b"/etc\0");
+        assert_eq!(
+            next(&mut ahead),
+            Event::Answer {
+                question: 1,
+                listing: Ok(vec!["nixos".into()])
+            }
+        );
+        assert_eq!(next(&mut ahead), Event::Ended(unasked.into()));
+        assert_eq!(ahead.next_event(), None);
+    }
+
+    #[test]
     fn the_bridge_answers_through_a_socket() {
         let (host, guest) = UnixStream::pair().unwrap();
         let output = guest.try_clone().unwrap();
