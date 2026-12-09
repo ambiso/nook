@@ -1066,6 +1066,8 @@ let
             `/run/host/directory-completion`, a directory the host shares with
             it; nothing runs until the selector connects, and each connection
             starts `nk` as the guest user to list one directory at a time.
+            Ephemeral instances never get it, by design: they have no saved
+            entry directory, so the host shares nothing with them for it.
 
             Risks: the selector, running as you on the host, connects to a
             socket the guest controls and reads its answers, so a compromised

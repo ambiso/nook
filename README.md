@@ -662,6 +662,10 @@ off by default; turn it on per sandbox:
 programs.nook.sandboxes.dev.directoryCompletion = true;
 ```
 
+It applies to the main and named instances. Ephemeral instances never get it,
+by design: they have no saved entry directory, so there is nothing to complete
+in them, and the host shares nothing with them for it.
+
 The guest then gets a socket unit in a directory the host shares with it.
 Nothing runs until you press Tab: the selector connects, and the guest starts
 `nk` as your guest user to list directories, so completion shows exactly what
