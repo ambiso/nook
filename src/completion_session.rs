@@ -9,7 +9,11 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     path::Path,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -17,7 +21,9 @@ use std::{
 /// the writing side, which ends the guest's session.
 pub struct SocketSession {
     stream: UnixStream,
-    asked: u64,
+    /// Questions asked, shared with the reader: a record beyond them answers
+    /// a question the guest has not been asked, and ends the session.
+    asked: Arc<AtomicU64>,
     events: mpsc::Receiver<Event>,
     ended: bool,
 }
@@ -26,11 +32,19 @@ impl SocketSession {
     pub fn start(stream: UnixStream) -> io::Result<Self> {
         let reader = stream.try_clone()?;
         let (sender, events) = mpsc::channel();
+        let asked = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&asked);
         thread::spawn(move || {
             let mut reader = BufReader::new(reader);
+            // Records read so far. Never more than the questions asked, so it
+            // cannot overflow before the selector's own count would.
             let mut question = 0;
             loop {
                 let event = match read_record(&mut reader) {
+                    // Every record answers one question, in order.
+                    Ok(Some(_)) if question >= counted.load(Ordering::SeqCst) => Event::Ended(
+                        "Completion failed: the guest answered a question it was not asked.".into(),
+                    ),
                     Ok(Some(Record::Listing(listing))) => {
                         question += 1;
                         Event::Answer { question, listing }
@@ -55,7 +69,7 @@ impl SocketSession {
         });
         Ok(Self {
             stream,
-            asked: 0,
+            asked,
             events,
             ended: false,
         })
@@ -72,12 +86,14 @@ impl Session for SocketSession {
     fn ask(&mut self, directory: &Path) -> Result<u64, String> {
         let question = encode_question(directory)
             .ok_or("Completion failed: the directory cannot be sent to the guest.")?;
+        // Counted before it is sent: the answer may arrive before the write
+        // returns. If the write fails, the selector drops the session.
+        let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
         self.stream
             .write_all(&question)
             .and_then(|()| self.stream.flush())
             .map_err(|error| format!("Completion failed: {error}"))?;
-        self.asked += 1;
-        Ok(self.asked)
+        Ok(number)
     }
 
     fn next_event(&mut self) -> Option<Event> {
