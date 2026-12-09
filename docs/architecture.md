@@ -179,7 +179,8 @@ the connection as stdin and stdout, and closing it ends the session. Questions
 are guest paths, each ending in NUL. Every question gets exactly one record,
 in order, so records match questions by counting. A record is a status and
 NUL-terminated fields, ended by an empty field: `0` with the subdirectory
-names, `1` with an error message, or `2` when the first byte of the next
+names, `1` with the reason it could not list them (without the path: the
+selector names the directory it asked about), or `2` when the first byte of the next
 question cancelled a listing that had not finished. The bridge logs errors and
 cancellations to the guest journal.
 
@@ -188,9 +189,21 @@ the socket with `openat2` beneath the runtime directory, refusing every
 symlink, checks that it is a socket, and connects through `/proc/self/fd`,
 so the guest cannot redirect it to another host socket. It accepts only the
 record shape above, bounds fields, names and records, decodes text lossily,
-ends the session on anything else, still filters every name, and gives up on
-an answer after a few seconds. No privileged helper is involved, and the mount
-exposes nothing of the host or of other instances.
+ends the session on anything else, takes a record only for a question it has
+asked, checks every count, still filters every name, and gives up on an answer
+after a few seconds. It never retries on its own: after any failure, only the
+next Tab connects again.
+
+Guest text is shown without control characters, Unicode format characters
+(bidi overrides and isolates, zero-width characters, the byte order mark) and
+line or paragraph separators, so it cannot disguise itself; names containing
+any of them are not offered. A reason longer than 200 characters is cut and
+marked `… (trimmed)`; an honest one, an I/O error's text, is far shorter. The
+prompt's key line has a row of its own that no other text reaches. A guest can
+still word its reason to mislead, by design: it shows as the guest's words in
+the prompt's notice, and no key does anything but what the prompt offers. No
+privileged helper is involved, and the mount exposes nothing of the host or of
+other instances.
 
 ## Filesystem and process isolation
 

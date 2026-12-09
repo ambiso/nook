@@ -671,8 +671,12 @@ Nothing runs until you press Tab: the selector connects, and the guest starts
 `nk` as your guest user to list directories, so completion shows exactly what
 you can see inside. The selector, running as you on the host, reads the
 guest's answers, so a compromised guest can send it anything; it accepts only
-the expected shape, bounds every answer, shows no control characters, and never
-follows a link the guest puts in place of the socket. The guest also learns
+the expected shape, bounds every answer, shows nothing that could disguise text
+(control characters, bidi overrides, zero-width characters), cuts a long error
+with `… (trimmed)`, and never follows a link the guest puts in place of the
+socket. A compromised guest can still word an error to mislead you: read the
+prompt's notice as the guest's words. No key does more than the prompt's own
+key line says, and that line always keeps its place. The guest also learns
 which directories you complete. Changing the option needs a restart of running
 instances.
 

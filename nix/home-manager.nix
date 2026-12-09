@@ -1072,9 +1072,13 @@ let
             Risks: the selector, running as you on the host, connects to a
             socket the guest controls and reads its answers, so a compromised
             guest can send it anything. The selector accepts only the expected
-            record shape, bounds every name and record, never shows control
-            characters, and opens the socket without following links the guest
-            may put in that directory. The guest also learns when you press Tab
+            record shape, bounds every name and record, shows nothing that
+            could disguise text (control characters, bidi overrides,
+            zero-width characters), cuts a long error with "… (trimmed)", and
+            opens the socket without following links the guest may put in that
+            directory. A compromised guest can still word an error to mislead
+            you; no key does more than the prompt's own key line says, and that
+            line always keeps its place. The guest also learns when you press Tab
             and which directories you ask about. Changing this setting changes
             the guest system; running instances need a restart to pick it up.
           '';

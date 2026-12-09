@@ -28,9 +28,15 @@
 //!
 //! The guest is untrusted: the host accepts only this shape, bounds every
 //! field and record, decodes text lossily, and ends the session on anything
-//! else. The selector still filters every name before offering it. The guest
-//! also owns the socket's directory, so the host opens the socket without
-//! following links (see [`connect`]).
+//! else; it also takes a record only for a question it has asked, and every
+//! count is checked. Guest text is shown only without the characters that do
+//! not show as themselves ([`is_unsafe_to_show`]): a reason longer than
+//! [`MAX_REASON`] characters is cut and marked [`TRIMMED`], and the selector
+//! offers no name containing one. A guest can still word a reason to mislead,
+//! by design: it cannot change what any key does, and the prompt's own keys
+//! keep a row that no other text reaches. The guest also owns the socket's
+//! directory, so the host opens the socket without following links (see
+//! [`connect`]).
 
 use crate::entry_directory::valid_guest_path;
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
