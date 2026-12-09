@@ -87,7 +87,7 @@ pub fn list_directories(directory: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
     Listing(Listing),
     Cancelled,
@@ -901,5 +901,670 @@ mod tests {
         assert!(connect(runtime.path()).is_err());
         other.set_nonblocking(true).unwrap();
         assert!(other.accept().is_err(), "the link was followed");
+    }
+
+    /// Property tests: random questions, cancellations, splits and ends of
+    /// file on the guest's side, random answers and bytes on the host's. Each
+    /// answer carries its question's path, so a record answering the wrong
+    /// question shows.
+    mod properties {
+        use super::*;
+        use proptest::{prelude::*, sample::Index};
+        use std::sync::Condvar;
+
+        const CASES: u32 = 64;
+        const NAME: &str = "[-a-zA-Z0-9 ._~é😀]{0,12}";
+
+        /// What a question asks: a directory listed at once, one whose
+        /// listing hangs until released, or something the guest rejects.
+        #[derive(Debug, Clone)]
+        enum Kind {
+            Fast(String),
+            Slow,
+            Invalid(Vec<u8>),
+        }
+
+        fn kind() -> impl Strategy<Value = Kind> {
+            prop_oneof![
+                3 => NAME.prop_map(Kind::Fast),
+                2 => Just(Kind::Slow),
+                1 => prop_oneof![
+                    Just(b"relative".to_vec()),
+                    Just(b"/a/../b".to_vec()),
+                    Just(b"/caf\xe9".to_vec()),
+                    Just(b"/new\nline".to_vec()),
+                    Just(Vec::new()),
+                    (0..16usize).prop_map(|extra| vec![b'/'; MAX_FIELD + 1 + extra]),
+                ]
+                .prop_map(Kind::Invalid),
+            ]
+        }
+
+        /// The `k`-th question's bytes, ending in NUL, and its path if the
+        /// guest accepts it.
+        fn question(kind: &Kind, k: usize) -> (Vec<u8>, Option<String>) {
+            let (mut bytes, path) = match kind {
+                Kind::Fast(name) => {
+                    let path = format!("/fast/{k}/n{name}");
+                    (path.clone().into_bytes(), Some(path))
+                }
+                Kind::Slow => {
+                    let path = format!("/slow/{k}");
+                    (path.clone().into_bytes(), Some(path))
+                }
+                Kind::Invalid(bytes) => (bytes.clone(), None),
+            };
+            bytes.push(0);
+            (bytes, path)
+        }
+
+        /// The record a question gets when it is not cancelled.
+        fn answer(path: &Option<String>) -> Record {
+            match path {
+                Some(path) => Record::Listing(Ok(vec![path.clone()])),
+                None => Record::Listing(Err("Completion failed: invalid question".into())),
+            }
+        }
+
+        /// The guest's log for these records: one line for each cancelled
+        /// question, naming it, and one for each rejected one.
+        fn expected_log(records: &[Record], paths: &[Option<String>]) -> String {
+            let mut log = String::new();
+            for (record, path) in records.iter().zip(paths) {
+                match (record, path) {
+                    (Record::Cancelled, Some(path)) => log += &format!("nk: cancelled {path}\n"),
+                    (Record::Listing(Err(_)), _) => log += "nk: invalid question\n",
+                    _ => {}
+                }
+            }
+            log
+        }
+
+        /// Holds the listing of `/slow/<k>` until `k` is released.
+        #[derive(Default)]
+        struct Gate {
+            released: Mutex<usize>,
+            changed: Condvar,
+        }
+
+        impl Gate {
+            fn wait(&self, k: usize) {
+                let mut released = self.released.lock().unwrap();
+                while *released < k {
+                    released = self.changed.wait(released).unwrap();
+                }
+            }
+
+            fn release(&self, k: usize) {
+                let mut released = self.released.lock().unwrap();
+                *released = (*released).max(k);
+                self.changed.notify_all();
+            }
+        }
+
+        /// A guest whose listings echo the question, `/slow/<k>` only once
+        /// released.
+        struct Server {
+            input: Option<io::PipeWriter>,
+            output: Shared,
+            log: Shared,
+            gate: Arc<Gate>,
+            server: Option<thread::JoinHandle<()>>,
+        }
+
+        impl Server {
+            fn start() -> Self {
+                let gate = Arc::new(Gate::default());
+                let list = {
+                    let gate = Arc::clone(&gate);
+                    move |path: &Path| -> io::Result<Vec<String>> {
+                        let path = path.to_str().unwrap().to_owned();
+                        if let Some(k) = path.strip_prefix("/slow/") {
+                            gate.wait(k.parse().unwrap());
+                        }
+                        Ok(vec![path])
+                    }
+                };
+                let (output, log) = (Shared::default(), Shared::default());
+                let (questions, input) = io::pipe().unwrap();
+                let server = {
+                    let (output, log) = (output.clone(), log.clone());
+                    thread::spawn(move || serve(questions, output, log, list))
+                };
+                Self {
+                    input: Some(input),
+                    output,
+                    log,
+                    gate,
+                    server: Some(server),
+                }
+            }
+
+            fn send(&mut self, bytes: &[u8]) {
+                self.input.as_mut().unwrap().write_all(bytes).unwrap();
+            }
+
+            /// Every record so far; the output must hold nothing else.
+            fn parsed(&self) -> Vec<Record> {
+                let mut read = records(&self.output.bytes());
+                assert_eq!(read.pop(), Some(Ok(None)), "malformed output");
+                read.into_iter()
+                    .map(|record| record.unwrap().unwrap())
+                    .collect()
+            }
+
+            /// The records so far, once there are at least `count`.
+            fn wait_for(&self, count: usize) -> Vec<Record> {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let read = self.parsed();
+                    if read.len() >= count || Instant::now() > deadline {
+                        return read;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+
+            /// End of file; returns once `serve` has.
+            fn end(&mut self) {
+                drop(self.input.take());
+                self.server.take().unwrap().join().unwrap();
+            }
+        }
+
+        impl Drop for Server {
+            fn drop(&mut self) {
+                self.gate.release(usize::MAX);
+            }
+        }
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            /// Ask a question; with `pause`, wait after its first byte,
+            /// which alone cancels the question before it.
+            Ask(Kind, bool),
+            /// Wait for the pending listing, or, if it hangs, check that
+            /// nothing answers it.
+            Wait,
+            /// Let every hanging listing so far finish.
+            Release,
+        }
+
+        fn step() -> impl Strategy<Value = Step> {
+            prop_oneof![
+                4 => (kind(), any::<bool>()).prop_map(|(kind, pause)| Step::Ask(kind, pause)),
+                2 => Just(Step::Wait),
+                1 => Just(Step::Release),
+            ]
+        }
+
+        /// Questions of each kind, one after another or several at once, each
+        /// cancelling the one before at a different point of its listing:
+        /// still hanging, released but not yet answered, or answered already.
+        fn the_guest_answers_each_question_once_in_order(steps: &[Step]) {
+            let mut guest = Server::start();
+            let mut paths: Vec<Option<String>> = Vec::new();
+            // What each question's record may be.
+            let mut allowed: Vec<Vec<Record>> = Vec::new();
+            // The question still being listed, and whether its listing hangs.
+            let mut pending: Option<(usize, bool)> = None;
+            // In the end every listing finishes and is waited for.
+            for step in steps.iter().chain([&Step::Release, &Step::Wait]) {
+                match step {
+                    Step::Ask(kind, pause) => {
+                        let cancels = pending.take();
+                        if let Some((index, hangs)) = cancels {
+                            allowed[index] = if hangs {
+                                vec![Record::Cancelled]
+                            } else {
+                                // It may finish before the next byte arrives.
+                                vec![answer(&paths[index]), Record::Cancelled]
+                            };
+                        }
+                        let (bytes, path) = question(kind, paths.len() + 1);
+                        if *pause {
+                            guest.send(&bytes[..1]);
+                            thread::sleep(Duration::from_millis(1));
+                            guest.send(&bytes[1..]);
+                        } else {
+                            guest.send(&bytes);
+                        }
+                        // What cancels is the guest reading the byte, not
+                        // sending it: until it has, a release could still let
+                        // the hanging listing answer.
+                        if let Some((index, true)) = cancels {
+                            guest.wait_for(index + 1);
+                        }
+                        allowed.push(vec![answer(&path)]);
+                        if path.is_some() {
+                            pending = Some((paths.len(), matches!(kind, Kind::Slow)));
+                        }
+                        paths.push(path);
+                    }
+                    Step::Wait => match pending {
+                        Some((index, false)) => {
+                            guest.wait_for(index + 1);
+                            pending = None;
+                        }
+                        Some((index, true)) => {
+                            guest.wait_for(index);
+                            thread::sleep(Duration::from_millis(5));
+                            assert_eq!(guest.parsed().len(), index, "a hanging listing answered");
+                        }
+                        None => {}
+                    },
+                    Step::Release => {
+                        guest.gate.release(paths.len());
+                        if let Some((_, hangs)) = &mut pending {
+                            *hangs = false;
+                        }
+                    }
+                }
+            }
+            let records = guest.wait_for(paths.len());
+            guest.end();
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(guest.parsed(), records, "written after end of file");
+            assert_eq!(records.len(), paths.len(), "{records:?}");
+            for (index, record) in records.iter().enumerate() {
+                assert!(
+                    allowed[index].contains(record),
+                    "question {}: {record:?} is none of {:?}",
+                    index + 1,
+                    allowed[index]
+                );
+            }
+            assert_eq!(guest.log.text(), expected_log(&records, &paths));
+        }
+
+        /// End of file anywhere: between questions, inside one, while a
+        /// listing hangs or after it finished. The guest stops writing at
+        /// once, even when a listing finishes later, and what it wrote
+        /// before is whole records answering the questions in order.
+        ///
+        /// The input ends after `stop` questions and, with `inside`, partway
+        /// into the next: a byte offset over the whole input would nearly
+        /// always fall inside an overlong question.
+        fn the_guest_writes_nothing_after_end_of_file(
+            questions: &[(Kind, bool)],
+            stop: Index,
+            inside: Option<Index>,
+        ) {
+            let mut guest = Server::start();
+            let asked: Vec<_> = questions
+                .iter()
+                .enumerate()
+                .map(|(index, (kind, _))| question(kind, index + 1))
+                .collect();
+            let stop = stop.index(asked.len() + 1);
+            let cut = asked[..stop]
+                .iter()
+                .map(|(bytes, _)| bytes.len())
+                .sum::<usize>()
+                + match (asked.get(stop), inside) {
+                    // Never the whole question: that is the next stop.
+                    (Some((bytes, _)), Some(inside)) => inside.index(bytes.len()),
+                    _ => 0,
+                };
+            // Where each question ends in the input.
+            let mut ends = Vec::new();
+            let mut sent = 0;
+            for ((bytes, path), (_, wait)) in asked.iter().zip(questions) {
+                let take = bytes.len().min(cut - sent);
+                guest.send(&bytes[..take]);
+                sent += take;
+                if take < bytes.len() {
+                    break;
+                }
+                ends.push(sent);
+                // Sometimes the listing finishes before the next question.
+                if *wait && path.as_ref().is_some_and(|path| path.starts_with("/fast/")) {
+                    guest.wait_for(ends.len());
+                }
+            }
+            guest.end();
+            let (output, log) = (guest.output.bytes(), guest.log.text());
+            guest.gate.release(usize::MAX);
+            thread::sleep(Duration::from_millis(10));
+            assert_eq!(guest.output.bytes(), output, "written after end of file");
+            assert_eq!(guest.log.text(), log, "logged after end of file");
+
+            let records = guest.parsed();
+            let complete = ends.len();
+            assert!(records.len() <= complete, "{records:?}");
+            for (index, record) in records.iter().enumerate() {
+                let path = &asked[index].1;
+                let followed = ends[index] < cut;
+                let slow = path.as_ref().is_some_and(|path| path.starts_with("/slow/"));
+                let allowed = match (path, followed) {
+                    (None, _) => vec![answer(path)],
+                    (Some(_), true) if slow => vec![Record::Cancelled],
+                    (Some(_), true) => vec![answer(path), Record::Cancelled],
+                    (Some(_), false) if slow => vec![],
+                    (Some(_), false) => vec![answer(path)],
+                };
+                assert!(
+                    allowed.contains(record),
+                    "question {}: {record:?} is none of {allowed:?}",
+                    index + 1
+                );
+            }
+            // Only the last question, if nothing followed it, may be missing
+            // its record: the byte after a question settles it.
+            let unsettled =
+                complete > 0 && ends[complete - 1] == cut && asked[complete - 1].1.is_some();
+            assert!(
+                records.len() + usize::from(unsettled) >= complete,
+                "{records:?}"
+            );
+            let paths: Vec<_> = asked.into_iter().map(|(_, path)| path).collect();
+            assert_eq!(log, expected_log(&records, &paths));
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Reply {
+            List,
+            Fail,
+            Cancel,
+        }
+
+        /// A guest answering every question as told, each record written in
+        /// pieces of the given sizes, so records straddle the host's reads.
+        /// Several questions may be asked before any answer, and answers may
+        /// arrive while the host is still asking.
+        fn the_host_matches_each_answer_to_its_question(
+            questions: &[(String, Reply, bool)],
+            pieces: Vec<usize>,
+        ) {
+            let replies: Vec<Reply> = questions.iter().map(|(_, reply, _)| *reply).collect();
+            let mut session = fake_guest(move |guest| {
+                let mut reader = BufReader::new(guest.try_clone().unwrap());
+                let mut writer = guest;
+                let mut pieces = pieces.into_iter().cycle();
+                for reply in replies {
+                    let mut question = Vec::new();
+                    if reader.read_until(0, &mut question).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    question.pop();
+                    let path = String::from_utf8(question).unwrap();
+                    let record = match reply {
+                        Reply::List => Record::Listing(Ok(vec![path])),
+                        Reply::Fail => Record::Listing(Err(format!("cannot list {path}"))),
+                        Reply::Cancel => Record::Cancelled,
+                    };
+                    let bytes = encode_record(&record);
+                    let mut rest = &bytes[..];
+                    while !rest.is_empty() {
+                        let size = pieces.next().unwrap().min(rest.len());
+                        if writer.write_all(&rest[..size]).is_err() {
+                            return;
+                        }
+                        rest = &rest[size..];
+                        thread::yield_now();
+                    }
+                }
+                let _ = reader.read_to_end(&mut Vec::new());
+            });
+            let path = |k: usize, name: &str| format!("/q/{k}/n{name}");
+            let mut events = Vec::new();
+            for (index, (name, _, poll)) in questions.iter().enumerate() {
+                assert_eq!(
+                    session.ask(Path::new(&path(index + 1, name))),
+                    Ok(index as u64 + 1)
+                );
+                if *poll {
+                    events.extend(std::iter::from_fn(|| session.next_event()));
+                }
+            }
+            let expected: Vec<Event> = questions
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (name, reply, _))| {
+                    let path = path(index + 1, name);
+                    let listing = match reply {
+                        Reply::List => Ok(vec![path]),
+                        Reply::Fail => Err(format!("Completion failed: cannot list {path}")),
+                        Reply::Cancel => return None,
+                    };
+                    Some(Event::Answer {
+                        question: index as u64 + 1,
+                        listing,
+                    })
+                })
+                .collect();
+            while events.len() < expected.len() {
+                events.push(next(&mut session));
+            }
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(session.next_event(), None);
+            assert_eq!(events, expected);
+        }
+
+        /// A record the guest may send.
+        fn record() -> impl Strategy<Value = Record> {
+            prop_oneof![
+                prop::collection::vec("[^\\x00]{1,16}", 0..8)
+                    .prop_map(|names| Record::Listing(Ok(names))),
+                "[^\\x00]{0,40}".prop_map(|message| Record::Listing(Err(message))),
+                Just(Record::Cancelled),
+            ]
+        }
+
+        /// How the host reads a record the guest encoded.
+        fn as_read(record: &Record) -> Record {
+            match record {
+                Record::Listing(Err(message)) => {
+                    let message: String = message.chars().filter(|c| !c.is_control()).collect();
+                    let message = if message.is_empty() {
+                        "unknown error".into()
+                    } else {
+                        message
+                    };
+                    Record::Listing(Err(format!("Completion failed: {message}")))
+                }
+                record => record.clone(),
+            }
+        }
+
+        /// What a hostile guest might send for one record: a status, real or
+        /// not, and fields of any bytes (control characters, invalid UTF-8,
+        /// empty ones that end the record early), sometimes not ended. Many
+        /// parse, unlike bytes drawn one by one, so the bounds on what the
+        /// host accepts are checked too, not only that it rejects.
+        fn hostile_record() -> impl Strategy<Value = Vec<u8>> {
+            let field = || {
+                prop_oneof![
+                    1 => Just(Vec::new()),
+                    3 => prop::collection::vec(1..=255u8, 1..16),
+                ]
+            };
+            let real = || {
+                prop_oneof![
+                    Just(b"0".to_vec()),
+                    Just(b"1".to_vec()),
+                    Just(b"2".to_vec())
+                ]
+            };
+            let status = prop_oneof![
+                3 => real(),
+                // Almost a status: `0x`, `1\xff`, `20`.
+                1 => (real(), prop::collection::vec(1..=255u8, 1..4))
+                    .prop_map(|(status, extra)| [status, extra].concat()),
+                1 => field(),
+            ];
+            (status, prop::collection::vec(field(), 0..4), any::<bool>()).prop_map(
+                |(status, fields, ends)| {
+                    let mut record = Vec::new();
+                    for field in std::iter::once(status).chain(fields) {
+                        record.extend(field);
+                        record.push(0);
+                    }
+                    if ends {
+                        record.push(0);
+                    }
+                    record
+                },
+            )
+        }
+
+        /// What the host should read from `bytes`, written from the module
+        /// docs alone, for inputs too small to reach any bound: fields end
+        /// in NUL; `0` and names until an empty field, `1` and one
+        /// non-empty message and an empty field, `2` and an empty field.
+        /// Anything else, or input ending inside a record, is malformed.
+        fn reference(bytes: &[u8]) -> Vec<Result<Option<Record>, String>> {
+            let mut fields: Vec<&[u8]> = bytes.split(|&byte| byte == 0).collect();
+            // After the last NUL: a field that never ended.
+            let unended = fields.pop().unwrap();
+            let mut fields = fields.into_iter();
+            let mut read = Vec::new();
+            loop {
+                let Some(status) = fields.next() else {
+                    read.push(if unended.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(MALFORMED.into())
+                    });
+                    return read;
+                };
+                let mut record = || -> Option<Record> {
+                    match status {
+                        b"0" => {
+                            let mut names = Vec::new();
+                            loop {
+                                match fields.next()? {
+                                    b"" => return Some(Record::Listing(Ok(names))),
+                                    name => names.push(String::from_utf8_lossy(name).into_owned()),
+                                }
+                            }
+                        }
+                        b"1" => {
+                            let message = fields.next().filter(|message| !message.is_empty())?;
+                            fields.next().filter(|end| end.is_empty())?;
+                            let shown: String = String::from_utf8_lossy(message)
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(160)
+                                .collect();
+                            Some(Record::Listing(Err(format!("Completion failed: {shown}"))))
+                        }
+                        b"2" => {
+                            fields.next().filter(|end| end.is_empty())?;
+                            Some(Record::Cancelled)
+                        }
+                        _ => None,
+                    }
+                };
+                match record() {
+                    Some(record) => read.push(Ok(Some(record))),
+                    None => {
+                        read.push(Err(MALFORMED.into()));
+                        return read;
+                    }
+                }
+            }
+        }
+
+        /// Valid records and then any bytes at all: the valid ones read back
+        /// exactly, and the rest yields only bounded, printable records until
+        /// end of file or the one error the host knows.
+        fn the_host_reads_any_bytes_within_bounds(valid: &[Record], noise: &[u8]) {
+            let mut input: Vec<u8> = valid.iter().flat_map(encode_record).collect();
+            input.extend(noise);
+            let read = records(&input);
+            for (record, read) in valid.iter().zip(&read) {
+                assert_eq!(read, &Ok(Some(as_read(record))));
+            }
+            // Accepting more than the protocol allows is a bug too, even
+            // when what is accepted looks harmless.
+            assert_eq!(
+                read,
+                reference(&input),
+                "{:?}",
+                String::from_utf8_lossy(&input)
+            );
+            for read in &read[valid.len()..] {
+                match read {
+                    Ok(Some(Record::Listing(Ok(names)))) => {
+                        assert!(names.len() <= MAX_NAMES);
+                        for name in names {
+                            assert!(!name.is_empty() && !name.contains('\0'), "{name:?}");
+                            assert!(name.chars().count() <= MAX_FIELD);
+                        }
+                    }
+                    Ok(Some(Record::Listing(Err(message)))) => {
+                        // May be empty: a message of only control characters
+                        // is not empty on the wire.
+                        let shown = message.strip_prefix("Completion failed: ").unwrap();
+                        assert!(shown.chars().count() <= 160, "{message:?}");
+                        assert!(!shown.chars().any(char::is_control), "{message:?}");
+                    }
+                    Ok(Some(Record::Cancelled)) | Ok(None) => {}
+                    Err(reason) => assert_eq!(reason, MALFORMED),
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(CASES))]
+
+            #[test]
+            fn guest_answers_in_order_however_questions_cancel(
+                steps in prop::collection::vec(step(), 1..16)
+            ) {
+                the_guest_answers_each_question_once_in_order(&steps);
+            }
+
+            #[test]
+            fn guest_stops_at_end_of_file_wherever_it_falls(
+                questions in prop::collection::vec((kind(), any::<bool>()), 0..8),
+                stop in any::<Index>(),
+                inside in proptest::option::of(any::<Index>()),
+            ) {
+                the_guest_writes_nothing_after_end_of_file(&questions, stop, inside);
+            }
+
+            #[test]
+            fn host_matches_answers_to_questions(
+                questions in prop::collection::vec(
+                    (
+                        NAME,
+                        prop_oneof![Just(Reply::List), Just(Reply::Fail), Just(Reply::Cancel)],
+                        any::<bool>(),
+                    ),
+                    1..16,
+                ),
+                pieces in prop::collection::vec(1..8usize, 1..16),
+            ) {
+                the_host_matches_each_answer_to_its_question(&questions, pieces);
+            }
+
+        }
+
+        proptest! {
+            // Pure and fast: many more cases than the tests that wait.
+            #![proptest_config(ProptestConfig::with_cases(4096))]
+
+            /// Records shaped closely enough that many parse, reaching the
+            /// checks deep inside a record.
+            #[test]
+            fn host_reads_hostile_records_as_the_protocol_says(
+                valid in prop::collection::vec(record(), 0..4),
+                hostile in prop::collection::vec(hostile_record(), 0..8),
+            ) {
+                the_host_reads_any_bytes_within_bounds(&valid, &hostile.concat());
+            }
+
+            /// Plain random bytes: they rarely form a record, but reach
+            /// what shaped ones never do (a NUL anywhere, any status).
+            #[test]
+            fn host_reads_random_bytes_as_the_protocol_says(
+                valid in prop::collection::vec(record(), 0..4),
+                noise in prop::collection::vec(any::<u8>(), 0..256),
+            ) {
+                the_host_reads_any_bytes_within_bounds(&valid, &noise);
+            }
+        }
     }
 }
