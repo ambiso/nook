@@ -1,0 +1,315 @@
+//! The selector's side of entry-directory completion: a session over the
+//! guest's completion socket. The protocol itself, both sides of it, is
+//! `nook::directory_completion`.
+
+use crate::tui::completion::{GuestEvent as Event, Session};
+use nook::directory_completion::{Record, encode_question, read_record};
+use std::{
+    io::{self, BufReader, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::mpsc,
+    thread,
+};
+
+/// A connection to the guest's completion bridge. Dropping it shuts down
+/// the writing side, which ends the guest's session.
+pub struct SocketSession {
+    stream: UnixStream,
+    asked: u64,
+    events: mpsc::Receiver<Event>,
+    ended: bool,
+}
+
+impl SocketSession {
+    pub fn start(stream: UnixStream) -> io::Result<Self> {
+        let reader = stream.try_clone()?;
+        let (sender, events) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut question = 0;
+            loop {
+                let event = match read_record(&mut reader) {
+                    Ok(Some(Record::Listing(listing))) => {
+                        question += 1;
+                        Event::Answer { question, listing }
+                    }
+                    Ok(Some(Record::Cancelled)) => {
+                        question += 1;
+                        continue;
+                    }
+                    Ok(None) => {
+                        Event::Ended("Completion failed: the guest ended the session.".into())
+                    }
+                    Err(reason) => Event::Ended(reason),
+                };
+                let ended = matches!(event, Event::Ended(_));
+                if sender.send(event).is_err() || ended {
+                    // Stop reading; the guest ends once the selector shuts
+                    // down its side.
+                    let _ = reader.get_ref().shutdown(Shutdown::Read);
+                    return;
+                }
+            }
+        });
+        Ok(Self {
+            stream,
+            asked: 0,
+            events,
+            ended: false,
+        })
+    }
+}
+
+impl Drop for SocketSession {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+impl Session for SocketSession {
+    fn ask(&mut self, directory: &Path) -> Result<u64, String> {
+        let question = encode_question(directory)
+            .ok_or("Completion failed: the directory cannot be sent to the guest.")?;
+        self.stream
+            .write_all(&question)
+            .and_then(|()| self.stream.flush())
+            .map_err(|error| format!("Completion failed: {error}"))?;
+        self.asked += 1;
+        Ok(self.asked)
+    }
+
+    fn next_event(&mut self) -> Option<Event> {
+        if self.ended {
+            return None;
+        }
+        match self.events.try_recv() {
+            Ok(event) => {
+                self.ended = matches!(event, Event::Ended(_));
+                Some(event)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.ended = true;
+                Some(Event::Ended(
+                    "Completion failed: the session stopped unexpectedly.".into(),
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nook::directory_completion::{MALFORMED, encode_record, serve};
+    use std::{
+        io::{BufRead, Read},
+        time::{Duration, Instant},
+    };
+
+    /// A session with a fake guest on the other end of a socket pair. The
+    /// guest gets its end and a channel for what it read.
+    fn fake_guest(guest: impl FnOnce(UnixStream) + Send + 'static) -> SocketSession {
+        let (host, far) = UnixStream::pair().unwrap();
+        thread::spawn(move || guest(far));
+        SocketSession::start(host).unwrap()
+    }
+
+    fn next(session: &mut SocketSession) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(event) = session.next_event() {
+                return event;
+            }
+            assert!(Instant::now() < deadline, "no event");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_session_counts_records_to_match_answers_to_questions() {
+        let (read, questions) = mpsc::channel();
+        let mut session = fake_guest(move |mut guest| {
+            let mut asked = vec![0; 11];
+            guest.read_exact(&mut asked).unwrap();
+            read.send(asked).unwrap();
+            // The first was cancelled.
+            guest.write_all(b"2\0\0").unwrap();
+            guest.write_all(b"0\0nixos\0\0").unwrap();
+            // Wait for the host to end the session.
+            let _ = guest.read_to_end(&mut Vec::new());
+        });
+        assert_eq!(session.ask(Path::new("/slow")), Ok(1));
+        assert_eq!(session.ask(Path::new("/etc")), Ok(2));
+        // The cancelled first question produces no event.
+        assert_eq!(
+            next(&mut session),
+            Event::Answer {
+                question: 2,
+                listing: Ok(vec!["nixos".into()])
+            }
+        );
+        assert_eq!(questions.recv().unwrap(), b"/slow\0/etc\0");
+        assert!(session.ask(Path::new("relative")).is_err());
+    }
+
+    #[test]
+    fn dropping_a_session_ends_the_guest() {
+        let (ended, done) = mpsc::channel();
+        let session = fake_guest(move |mut guest| {
+            let _ = guest.read_to_end(&mut Vec::new());
+            ended.send(()).unwrap();
+        });
+        drop(session);
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn a_session_that_ends_or_misbehaves_says_why() {
+        let mut ended = fake_guest(drop);
+        assert_eq!(
+            next(&mut ended),
+            Event::Ended("Completion failed: the guest ended the session.".into())
+        );
+        assert_eq!(ended.next_event(), None);
+
+        let mut malformed = fake_guest(|mut guest| {
+            guest.write_all(b"what\0").unwrap();
+            let _ = guest.read_to_end(&mut Vec::new());
+        });
+        assert_eq!(next(&mut malformed), Event::Ended(MALFORMED.into()));
+    }
+
+    #[test]
+    fn the_bridge_answers_through_a_socket() {
+        let (host, guest) = UnixStream::pair().unwrap();
+        let output = guest.try_clone().unwrap();
+        let server = thread::spawn(move || {
+            serve(guest, output, io::sink(), |_: &Path| {
+                Ok(vec!["nixos".into()])
+            });
+        });
+        let mut session = SocketSession::start(host).unwrap();
+        assert_eq!(session.ask(Path::new("/etc")), Ok(1));
+        assert_eq!(
+            next(&mut session),
+            Event::Answer {
+                question: 1,
+                listing: Ok(vec!["nixos".into()])
+            }
+        );
+        drop(session);
+        server.join().unwrap();
+    }
+
+    /// Property tests: answers written in pieces while the host is still
+    /// asking. Each answer carries its question's path, so an answer
+    /// matched to the wrong question shows.
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        const NAME: &str = "[-a-zA-Z0-9 ._~é😀]{0,12}";
+
+        #[derive(Debug, Clone, Copy)]
+        enum Reply {
+            List,
+            Fail,
+            Cancel,
+        }
+
+        /// A guest answering every question as told, each record written in
+        /// pieces of the given sizes, so records straddle the host's reads.
+        /// Several questions may be asked before any answer, and answers may
+        /// arrive while the host is still asking.
+        fn the_host_matches_each_answer_to_its_question(
+            questions: &[(String, Reply, bool)],
+            pieces: Vec<usize>,
+        ) {
+            let replies: Vec<Reply> = questions.iter().map(|(_, reply, _)| *reply).collect();
+            let mut session = fake_guest(move |guest| {
+                let mut reader = BufReader::new(guest.try_clone().unwrap());
+                let mut writer = guest;
+                let mut pieces = pieces.into_iter().cycle();
+                for reply in replies {
+                    let mut question = Vec::new();
+                    if reader.read_until(0, &mut question).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    question.pop();
+                    let path = String::from_utf8(question).unwrap();
+                    let record = match reply {
+                        Reply::List => Record::Listing(Ok(vec![path])),
+                        Reply::Fail => Record::Listing(Err(format!("cannot list {path}"))),
+                        Reply::Cancel => Record::Cancelled,
+                    };
+                    let bytes = encode_record(&record);
+                    let mut rest = &bytes[..];
+                    while !rest.is_empty() {
+                        let size = pieces.next().unwrap().min(rest.len());
+                        if writer.write_all(&rest[..size]).is_err() {
+                            return;
+                        }
+                        rest = &rest[size..];
+                        thread::yield_now();
+                    }
+                }
+                let _ = reader.read_to_end(&mut Vec::new());
+            });
+            let path = |k: usize, name: &str| format!("/q/{k}/n{name}");
+            let mut events = Vec::new();
+            for (index, (name, _, poll)) in questions.iter().enumerate() {
+                assert_eq!(
+                    session.ask(Path::new(&path(index + 1, name))),
+                    Ok(index as u64 + 1)
+                );
+                if *poll {
+                    events.extend(std::iter::from_fn(|| session.next_event()));
+                }
+            }
+            let expected: Vec<Event> = questions
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (name, reply, _))| {
+                    let path = path(index + 1, name);
+                    let listing = match reply {
+                        Reply::List => Ok(vec![path]),
+                        Reply::Fail => Err(format!("Completion failed: cannot list {path}")),
+                        Reply::Cancel => return None,
+                    };
+                    Some(Event::Answer {
+                        question: index as u64 + 1,
+                        listing,
+                    })
+                })
+                .collect();
+            while events.len() < expected.len() {
+                events.push(next(&mut session));
+            }
+            thread::sleep(Duration::from_millis(5));
+            assert_eq!(session.next_event(), None);
+            assert_eq!(events, expected);
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn host_matches_answers_to_questions(
+                questions in prop::collection::vec(
+                    (
+                        NAME,
+                        prop_oneof![Just(Reply::List), Just(Reply::Fail), Just(Reply::Cancel)],
+                        any::<bool>(),
+                    ),
+                    1..16,
+                ),
+                pieces in prop::collection::vec(1..8usize, 1..16),
+            ) {
+                the_host_matches_each_answer_to_its_question(&questions, pieces);
+            }
+        }
+    }
+}

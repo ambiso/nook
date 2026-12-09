@@ -1529,7 +1529,7 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     // unit fails its ConditionPathIsDirectory and never listens.
     if profile.flag("directoryCompletion") && !instance.starts_with("e-") {
         // The guest's completion socket unit listens in this directory, and
-        // the selector connects from the host (nk's directory_completion.rs,
+        // the selector connects from the host (`directory_completion::connect`,
         // which never follows a link the guest puts here). Start empty, so no
         // socket from an earlier run is left over.
         let directory = user_runtime.join("directory-completion");

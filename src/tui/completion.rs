@@ -3,7 +3,8 @@
 //! The prompt (`directory_prompt.rs`) owns the input; it hands Tab, the
 //! arrows, Ctrl+R and each edit to a [`Completer`], which keeps the menu, the
 //! session with the guest, and what the instance needs before it can answer.
-//! How the guest is asked lives in `crate::directory_completion`.
+//! How the guest is asked lives in `crate::completion_session`, over the
+//! protocol in `nook::directory_completion`.
 
 use crate::{Lifecycle, entry_directory::resolve};
 use ratatui::{

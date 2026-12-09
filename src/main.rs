@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod completion;
-mod directory_completion;
+mod completion_session;
 mod portal;
 mod tui;
 mod tui_colors;
@@ -631,9 +631,9 @@ fn directory_arguments(start: &entry_directory::Start) -> Vec<&std::ffi::OsStr> 
 pub(crate) fn connect_completion(
     profile: &Profile,
     instance: &str,
-) -> std::result::Result<directory_completion::SocketSession, tui::completion::Unavailable> {
+) -> std::result::Result<completion_session::SocketSession, tui::completion::Unavailable> {
     use tui::completion::Unavailable;
-    let flag = directory_completion::PROFILE_FLAG;
+    let flag = nook::directory_completion::PROFILE_FLAG;
     let turned_off = || {
         let name = profile.get("name").unwrap_or("?");
         Unavailable::Failed(format!(
@@ -671,8 +671,8 @@ pub(crate) fn connect_completion(
     let runtime = profile
         .runtime(instance)
         .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
-    let stream = directory_completion::connect(&runtime).map_err(failed)?;
-    directory_completion::SocketSession::start(stream).map_err(failed)
+    let stream = nook::directory_completion::connect(&runtime).map_err(failed)?;
+    completion_session::SocketSession::start(stream).map_err(failed)
 }
 
 #[derive(Clone)]
@@ -1058,11 +1058,11 @@ fn run() -> Result<i32> {
         return portal::document_mountpoint();
     }
     if cli.directory_completion_bridge {
-        directory_completion::serve(
+        nook::directory_completion::serve(
             io::stdin().lock(),
             io::stdout(),
             io::stderr(),
-            directory_completion::list_directories,
+            nook::directory_completion::list_directories,
         );
         // Returning ends the process, including any listing still running.
         eprintln!("nk: the selector closed the completion session");
