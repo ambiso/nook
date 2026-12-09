@@ -143,8 +143,6 @@
         system:
         let
           pkgs = pkgsFor system;
-        in
-        {
           default = pkgs.mkShell {
             packages = with pkgs; [
               cargo
@@ -162,6 +160,18 @@
             # contains rustup shims or a dependency has its own toolchain file.
             RUSTC = "${pkgs.rustc}/bin/rustc";
             RUSTDOC = "${pkgs.rustc}/bin/rustdoc";
+          };
+        in
+        {
+          inherit default;
+          # Coverage-guided fuzzing (fuzz/, docs/development.md). cargo-fuzz
+          # needs nightly compiler flags; RUSTC_BOOTSTRAP lets the pinned
+          # stable compiler accept them.
+          fuzz = pkgs.mkShell {
+            inputsFrom = [ default ];
+            packages = [ pkgs.cargo-fuzz ];
+            inherit (default) RUSTC RUSTDOC;
+            RUSTC_BOOTSTRAP = "1";
           };
         }
       );

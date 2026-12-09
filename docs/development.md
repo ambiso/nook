@@ -96,6 +96,52 @@ the check. The package's Nix build runs the same check offline against its
 vendored crates. This covers Cargo dependencies, not the native libraries and
 tools supplied by Nix; it is not an automatic legal compatibility proof.
 
+## Fuzzing
+
+The directory completion protocol crosses from an untrusted guest to the
+host, so besides its property tests (part of `cargo test`) it has two
+coverage-guided fuzz targets in `fuzz/`:
+
+- `read_record`: the host reading any bytes a guest sends. It must not
+  panic or hang, every record stays within the protocol's bounds and
+  printable, and a record decoded without loss encodes back to exactly the
+  bytes it was read from, so nothing the protocol forbids is accepted.
+- `serve`: the guest serving any questions until end of file. Its output is
+  whole records only, at most one per question and in order, each answering
+  its own question, with nothing written after end of file.
+
+The `fuzz` development shell adds cargo-fuzz. cargo-fuzz needs nightly
+compiler flags; the shell sets `RUSTC_BOOTSTRAP=1` so the pinned stable
+compiler accepts them. AddressSanitizer needs a runtime that the stable
+toolchain lacks, so the targets run without a sanitizer: the library forbids
+unsafe code, and the targets look for panics, hangs and wrong answers.
+
+```sh
+nix develop .#fuzz
+cd fuzz
+cargo fuzz run --sanitizer none read_record corpus/read_record seeds/read_record -- -max_len=16384
+cargo fuzz run --sanitizer none serve corpus/serve seeds/serve -- -max_len=16384
+```
+
+Each run continues until it finds a failure or is stopped; add
+`-max_total_time=SECONDS` to limit it. `seeds/` holds committed starting
+inputs, such as a question longer than the guest accepts followed by valid
+ones: libFuzzer rarely produces that many bytes without a NUL. `corpus/` and
+`artifacts/` (a failing input) stay local; replay a failure with
+`cargo fuzz run --sanitizer none TARGET artifacts/TARGET/FILE`.
+
+`fuzz/` is its own Cargo workspace with its own lock file, outside the
+package's build, so the Nix build's license check does not see it. Check it
+against the same `deny.toml`, from `fuzz/`:
+
+```sh
+cargo deny --config ../deny.toml --manifest-path Cargo.toml --locked check licenses
+```
+
+Its `libfuzzer-sys` dependency is `(MIT OR Apache-2.0) AND NCSA`, for the
+bundled libFuzzer; `deny.toml` allows NCSA for that crate alone. The fuzz
+binaries are only built for testing and never distributed.
+
 For Miri, install the `miri` component of `nightly-2026-09-17` using rustup, then
 run inside the sandbox:
 

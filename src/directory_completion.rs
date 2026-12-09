@@ -52,7 +52,7 @@ pub const SOCKET: &str = "socket";
 pub const PROFILE_FLAG: &str = "directoryCompletion";
 
 /// Longest field either side accepts. Linux names have at most 255 bytes.
-const MAX_FIELD: usize = 4096;
+pub const MAX_FIELD: usize = 4096;
 /// Most names the host accepts in one record.
 const MAX_NAMES: usize = 65_536;
 /// Most bytes the host accepts for one record.
