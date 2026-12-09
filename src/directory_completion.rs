@@ -18,7 +18,8 @@
 //! its fields, each ending in NUL; an empty field ends the record:
 //!
 //! - `0\0<name>\0…\0\0` lists the subdirectories,
-//! - `1\0<message>\0\0` says why they could not be listed,
+//! - `1\0<reason>\0\0` says why they could not be listed, without the
+//!   path: the host names the directory it asked about,
 //! - `2\0\0` answers a question that the next one cancelled.
 //!
 //! A name is never empty and never contains NUL, so records cannot run into
@@ -216,14 +217,18 @@ fn serve_counting_from(
         drop(state);
         let (answers, list) = (Arc::clone(&answers), Arc::clone(&list));
         thread::spawn(move || {
-            let listing = list(Path::new(&directory))
-                .map_err(|error| format!("cannot list {directory}: {error}"));
+            // Only why crosses: the host knows which directory it asked
+            // about, and a path repeated back could outgrow the field.
+            let listing = list(Path::new(&directory)).map_err(|error| error.to_string());
             let Ok(mut state) = answers.lock() else {
                 return;
             };
             // Cancelled meanwhile: its record has been written already.
             if state.asked == number && state.answered.checked_add(1) == Some(number) {
-                let note = listing.as_ref().err().cloned();
+                let note = listing
+                    .as_ref()
+                    .err()
+                    .map(|reason| format!("cannot list {directory}: {reason}"));
                 state.answer(&Record::Listing(listing), note.as_deref());
             }
         });
@@ -338,7 +343,7 @@ pub fn read_record(input: &mut impl BufRead) -> Result<Option<Record>, String> {
             if message.is_empty() || !required_field(input, &mut budget)?.is_empty() {
                 return Err(MALFORMED.into());
             }
-            Record::Listing(Err(format!("Completion failed: {}", printable(&message))))
+            Record::Listing(Err(printable(&message)))
         }
         b"2" => {
             if !required_field(input, &mut budget)?.is_empty() {
