@@ -33,7 +33,9 @@ struct DeletePrompt {
     error: Option<String>,
 }
 
+pub(crate) mod completion;
 mod directory_prompt;
+use completion::{guest_completion, instance_control};
 use directory_prompt::{DirectoryPrompt, Outcome};
 
 const STATUS_WIDTH: usize = 11;
@@ -418,6 +420,9 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             if entries.is_empty() {
                 return Err("no sandbox profiles are configured".into());
             }
+            if let Some(prompt) = &mut directory_prompt {
+                prompt.poll();
+            }
             let active_query = search_draft.as_deref().unwrap_or(&query);
             let visible = visible_rows(&entries, profiles, active_query);
             // Context rows show where a match lives but never receive launch or stop actions.
@@ -593,7 +598,13 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                     );
                 }
             })?;
-            if event::poll(Duration::from_millis(250))?
+            // Wake up sooner while Tab waits for the guest or for the
+            // instance to come up, to show the outcome.
+            let waiting = directory_prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.completion.busy());
+            let tick = Duration::from_millis(if waiting { 50 } else { 250 });
+            if event::poll(tick)?
                 && let Event::Key(key) = event::read()?
             {
                 if key.kind != KeyEventKind::Press {
@@ -787,7 +798,13 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                                 );
                                 continue;
                             }
-                            match DirectoryPrompt::open(&profiles[choice.profile], choice) {
+                            let profile = &profiles[choice.profile];
+                            match DirectoryPrompt::open(
+                                profile,
+                                choice,
+                                guest_completion(profile, choice),
+                                instance_control(profile, choice),
+                            ) {
                                 Ok(input) => directory_prompt = Some(input),
                                 Err(error) => status = Some(error.to_string()),
                             }

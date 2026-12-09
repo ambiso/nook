@@ -117,6 +117,8 @@ def main():
                 "state": state,
                 "persistent": 1,
             }
+            if name == names[0]:
+                values["directoryCompletion"] = 1
             (profile / "profile").write_text(
                 "".join(f"{key}\t{value}\n" for key, value in values.items())
             )
@@ -357,8 +359,19 @@ def main():
                         ("As a guest path: ~/nixos", b"\t"),
                         (f"guest: {Path.home()}/nixos ", b"\r"),
                         ("starts in ~/nixos", b"c"),
-                        # Tab without a host path to rewrite changes nothing.
-                        ("Directory: ~/nixos_", b"\x15/etc/\tnixos"),
+                        # Tab asks the guest, which a stopped instance cannot
+                        # answer: the second Tab starts it, and this fake
+                        # start fails.
+                        ("Directory: ~/nixos_", b"\x15/etc/\t"),
+                        (
+                            "The instance is stopped. Tab again: start it and complete.",
+                            b"",
+                        ),
+                        ("Tab: complete   Enter: save   Esc: cancel", b"\t"),
+                        (
+                            "Could not start the instance: sandbox startup failed",
+                            b"nixos",
+                        ),
                         ("only inside the guest", b""),
                         ("guest: /etc/nixos ", b"\r"),
                         ("starts in /etc/nixos", b"c\x15~root"),
@@ -370,11 +383,11 @@ def main():
                 == 0
             )
             assert "n-saved" in screen(prompt_output.decode(errors="replace"))
-            # The prompt never starts the instance.
-            assert not started.exists()
+            assert json.loads(started.read_text())[0].endswith("@n-saved.service")
             assert setting.read_text() == "~root\n"
 
-            # Esc cancels without saving what was typed.
+            # A failed completion leaves the prompt usable: Esc still cancels
+            # without saving what was typed.
             assert (
                 select_instance(
                     binary,
@@ -382,8 +395,8 @@ def main():
                     environment,
                     [
                         ("Nook", b"jc"),
-                        ("Directory: ~root_", b"\x15/etc/"),
-                        ("guest: /etc ", b"\x1b"),
+                        ("Directory: ~root_", b"\x15/etc/\t"),
+                        ("The instance is stopped. Tab again", b"\x1b"),
                         ("Entry directory of", b"q"),
                     ],
                 )

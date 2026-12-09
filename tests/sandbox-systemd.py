@@ -379,7 +379,36 @@ try:
         cli('launch pinned -- bash -c \'echo "${entry_directory-unset}"\'').strip()
         == "/etc"
     )
+    # pinned keeps directory completion off: no shared directory, no socket.
+    cli("launch pinned -- test ! -e /run/host/directory-completion")
     cli("stop pinned")
+    # check has it on. Nothing runs in the guest until the selector connects.
+    inside("systemctl --user is-active --quiet sandbox-directory-completion.socket")
+    assert (
+        inside(
+            "systemctl --user list-units --no-legend 'sandbox-directory-completion@*'"
+        ).strip()
+        == ""
+    )
+    # A connection is one session as the guest user. Questions end in NUL and
+    # get one record each, in order; end of file ends the session. Only
+    # directories are listed, and a missing directory has nothing to list.
+    socket = "/run/user/1000/sandbox/check/main/directory-completion/socket"
+    session = machine.succeed(
+        as_owner(
+            "(printf '/etc\\0'; sleep 2; printf 'relative\\0/nonexistent\\0'; sleep 2) | "
+            f"socat -t 5 - UNIX-CONNECT:{socket} | tr '\\0' '|'"
+        )
+    )
+    assert session.startswith("0|") and "|nixos|" in session, session
+    assert "|static|" in session and "|machine-id|" not in session, session
+    assert session.endswith("||1|invalid question||0||"), session
+    machine.succeed(f"test $(stat -c %U {socket}) = alice")
+    # The session ended with the connection.
+    no_sessions = "test -z \"$(systemctl --user list-units --no-legend 'sandbox-directory-completion@*')\""
+    machine.wait_until_succeeds(
+        launcher("launch check -- bash -c " + shlex.quote(no_sessions)), timeout=30
+    )
     # Starting another instance must not reuse this one's machine identity.
     first_machine_id = inside("cat /etc/machine-id").strip()
     inside("""
@@ -1065,10 +1094,11 @@ for desktop_id, query in [
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
     assert "check\tn-from-tui\trunning" in cli("list")
-    # c in the selector edits the entry directory; Enter saves it as typed.
+    # Tab in the entry-directory prompt completes a guest path by asking the
+    # running guest: only /etc starts with "et" in the guest root.
     machine.succeed(
         "(sleep 1; printf '/from-tui\\r'; sleep 1; printf c; sleep 1; "
-        "printf '\\025/etc\\r'; sleep 1; printf q) | "
+        "printf '\\025/et\\t'; sleep 5; printf '\\r'; sleep 1; printf q) | "
         + as_owner(
             "TERM=xterm-256color timeout 60 script --quiet --return --command "
             "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
@@ -1079,10 +1109,10 @@ for desktop_id, query in [
         machine.succeed(
             "cat /home/alice/.sandbox/check/instances/n-from-tui/entry-directory"
         )
-        == "/etc\n"
+        == "/etc/\n"
     )
     assert cli("cwd check --name from-tui --unset") == changed(
-        "starts in its home again", "-- /etc", "n-from-tui"
+        "starts in its home again", "-- /etc/", "n-from-tui"
     )
     cli("stop check --name from-tui")
     assert "check\tn-from-tui\tstopped" in cli("list")

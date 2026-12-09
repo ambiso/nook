@@ -1,6 +1,9 @@
 //! The selector's prompt for an instance's entry directory.
 
-use super::Choice;
+use super::{
+    Choice,
+    completion::{Completer, Connect, Control},
+};
 use crate::{
     Profile, Result,
     entry_directory::{self, Preview},
@@ -20,22 +23,29 @@ pub(super) enum Outcome {
     Cancel,
 }
 
-/// Edits an instance's entry directory. The preview only helps typing; Enter
-/// saves the value exactly as typed, even when it is invalid.
+/// Edits an instance's entry directory. Completion and previews only help
+/// typing; Enter saves the value exactly as typed, even when it is invalid.
 pub(super) struct DirectoryPrompt {
     pub(super) choice: Choice,
-    input: String,
+    pub(super) input: String,
     guest_home: PathBuf,
     host_home: Option<PathBuf>,
     /// The host-path rewrite Tab would take, updated when the input changes.
-    rewrite: Option<String>,
+    pub(super) rewrite: Option<String>,
+    /// Tab completion inside the guest (`completion.rs`).
+    pub(super) completion: Completer,
     /// Kept until closing: why the saved value could not be read.
     warning: Option<String>,
     pub(super) error: Option<String>,
 }
 
 impl DirectoryPrompt {
-    pub(super) fn open(profile: &Profile, choice: &Choice) -> Result<Self> {
+    pub(super) fn open(
+        profile: &Profile,
+        choice: &Choice,
+        connect: Connect,
+        control: Control,
+    ) -> Result<Self> {
         // An unreadable value, such as one that is not UTF-8, must not lock
         // the owner out of the prompt that replaces it.
         let (current, warning) = match profile.entry_directory(&choice.instance) {
@@ -52,15 +62,25 @@ impl DirectoryPrompt {
             current.unwrap_or_else(|| "~".into()),
             PathBuf::from(profile.get("home")?),
             profile.persistent_home(&choice.instance)?,
+            connect,
+            control,
         );
         prompt.warning = warning;
         Ok(prompt)
     }
 
-    fn new(choice: Choice, input: String, guest_home: PathBuf, host_home: Option<PathBuf>) -> Self {
+    pub(super) fn new(
+        choice: Choice,
+        input: String,
+        guest_home: PathBuf,
+        host_home: Option<PathBuf>,
+        connect: Connect,
+        control: Control,
+    ) -> Self {
         let mut prompt = Self {
             choice,
             input,
+            completion: Completer::new(guest_home.clone(), connect, control),
             guest_home,
             host_home,
             rewrite: None,
@@ -72,19 +92,26 @@ impl DirectoryPrompt {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> Outcome {
+        let confirming = self.completion.take_confirmation();
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
-            KeyCode::Esc => return Outcome::Cancel,
-            KeyCode::Enter => return Outcome::Save,
-            KeyCode::Tab => {
-                if let Some(rewrite) = self.rewrite.take() {
-                    self.input = rewrite;
-                    self.edited();
+            KeyCode::Esc if self.completion.menu.is_some() => {
+                if self.completion.close_menu(&mut self.input) {
+                    self.refresh();
                 }
             }
+            KeyCode::Esc => return Outcome::Cancel,
+            KeyCode::Enter if self.completion.browsing() => {
+                self.completion.accept();
+                self.refresh();
+            }
+            KeyCode::Enter => return Outcome::Save,
+            KeyCode::Tab => self.tab(),
+            KeyCode::Down => self.step(1),
+            KeyCode::BackTab | KeyCode::Up => self.step(-1),
             KeyCode::Backspace => {
                 self.input.pop();
                 self.edited();
@@ -93,18 +120,62 @@ impl DirectoryPrompt {
                 self.input.clear();
                 self.edited();
             }
-            KeyCode::Char(character) if plain => {
-                self.input.push(character);
-                self.edited();
-            }
+            KeyCode::Char('r') if control => self.completion.restart(confirming),
+            KeyCode::Char(character) if plain => self.type_character(character),
             _ => (),
         }
         Outcome::Stay
     }
 
+    pub(super) fn type_character(&mut self, character: char) {
+        if self.completion.steps_over(character, &self.input) {
+            self.refresh();
+            return;
+        }
+        self.input.push(character);
+        self.edited();
+    }
+
+    /// Tab: move through the menu, take a host-path rewrite, or ask the guest
+    /// for the directories that complete the input.
+    pub(super) fn tab(&mut self) {
+        if self.completion.busy() {
+            return;
+        }
+        if self.completion.menu.is_none()
+            && let Some(rewrite) = self.rewrite.take()
+        {
+            self.input = rewrite;
+            self.edited();
+            return;
+        }
+        if self.completion.complete(&mut self.input) {
+            self.refresh();
+        }
+    }
+
+    fn step(&mut self, step: isize) {
+        if self.completion.step(&mut self.input, step) {
+            self.refresh();
+        }
+    }
+
+    /// Take what the guest answered once it arrives; called every frame.
+    pub(super) fn poll(&mut self) {
+        if self.completion.poll(&mut self.input) {
+            self.refresh();
+        }
+    }
+
+    /// The input changed by hand.
+    fn edited(&mut self) {
+        self.completion.edited(&self.input);
+        self.refresh();
+    }
+
     /// The input changed: work out the host-path rewrite once rather than on
     /// every redraw.
-    fn edited(&mut self) {
+    fn refresh(&mut self) {
         self.error = None;
         self.rewrite =
             entry_directory::host_path_as_home_relative(self.host_home.as_deref(), &self.input);
@@ -112,7 +183,10 @@ impl DirectoryPrompt {
 
     /// The host-path rewrite Tab would take, shown on its own line below the
     /// input, where a long pasted path cannot push it around.
-    fn hint(&self) -> Option<String> {
+    pub(super) fn hint(&self) -> Option<String> {
+        if self.completion.menu.is_some() {
+            return None;
+        }
         self.rewrite
             .as_ref()
             .map(|rewrite| format!("As a guest path: {rewrite}"))
@@ -122,17 +196,15 @@ impl DirectoryPrompt {
         if let Some(error) = &self.error {
             return Some(Line::styled(error.as_str(), Style::new().fg(Color::Red)));
         }
-        self.warning
-            .as_deref()
-            .map(|text| Line::styled(text, Style::new().fg(Color::Yellow)))
+        self.completion.status(&self.choice.instance).or_else(|| {
+            self.warning
+                .as_deref()
+                .map(|text| Line::styled(text, Style::new().fg(Color::Yellow)))
+        })
     }
 
     fn keys(&self) -> &'static str {
-        if self.rewrite.is_some() {
-            "Tab: use guest path   Enter: save   Esc: cancel   Ctrl+U: clear"
-        } else {
-            "Enter: save   Esc: cancel   Ctrl+U: clear"
-        }
+        self.completion.keys()
     }
 
     pub(super) fn lines(&self) -> Vec<Line<'_>> {
@@ -143,11 +215,14 @@ impl DirectoryPrompt {
             Span::raw(self.input.as_str()),
             Span::styled("_", Style::new().add_modifier(Modifier::SLOW_BLINK)),
         ]);
-        let mut lines = vec![
-            input,
-            self.hint()
-                .map_or_else(|| Line::raw(""), |hint| Line::styled(hint, dim)),
-        ];
+        let mut lines = vec![input];
+        match self.completion.menu_lines() {
+            Some(menu) => lines.extend(menu),
+            None => lines.push(
+                self.hint()
+                    .map_or_else(|| Line::raw(""), |hint| Line::styled(hint, dim)),
+            ),
+        }
         match entry_directory::preview(&self.guest_home, self.host_home.as_deref(), &self.input) {
             Preview::Unset { guest } => {
                 lines.push(Line::raw(format!("guest: {}", guest.display())));
@@ -199,6 +274,7 @@ impl DirectoryPrompt {
 
 #[cfg(test)]
 mod tests {
+    use super::super::completion::Unavailable;
     use super::*;
     use crate::InstanceState;
     use std::{collections::BTreeMap, fs, path::Path};
@@ -213,7 +289,18 @@ mod tests {
             input.into(),
             PathBuf::from("/home/test"),
             host_home.map(Path::to_path_buf),
+            turned_off(),
+            no_control(),
         )
+    }
+
+    /// A sandbox without directory completion.
+    fn turned_off() -> Connect {
+        Box::new(|| Err(Unavailable::Failed("turned off".into())))
+    }
+
+    fn no_control() -> Control {
+        Box::new(|_| panic!("this test starts nothing"))
     }
 
     fn text(prompt: &DirectoryPrompt) -> String {
@@ -283,7 +370,13 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         // Latin-1 é: not UTF-8.
         fs::write(&file, b"~/caf\xe9\n").unwrap();
-        let mut prompt = DirectoryPrompt::open(&profile, &prompt(None, "").choice).unwrap();
+        let mut prompt = DirectoryPrompt::open(
+            &profile,
+            &prompt(None, "").choice,
+            turned_off(),
+            no_control(),
+        )
+        .unwrap();
         assert_eq!(prompt.input, "~");
         assert!(text(&prompt).contains("Cannot read the saved entry directory"));
         // The warning stays while typing.
@@ -300,13 +393,13 @@ mod tests {
         fs::create_dir_all(host_home.join("nixos")).unwrap();
         let mut prompt = prompt(Some(&host_home), &format!("{}/nixos", host_home.display()));
         assert_eq!(prompt.hint().as_deref(), Some("As a guest path: ~/nixos"));
-        assert!(text(&prompt).contains("Tab: use guest path"));
         press(&mut prompt, KeyCode::Tab);
         assert_eq!(prompt.input, "~/nixos");
         assert!(prompt.hint().is_none());
-        // Without a rewrite, Tab changes nothing.
+        // Without a rewrite, Tab asks the guest, which says why it cannot.
         press(&mut prompt, KeyCode::Tab);
         assert_eq!(prompt.input, "~/nixos");
+        assert!(text(&prompt).contains("turned off"));
     }
 
     #[test]

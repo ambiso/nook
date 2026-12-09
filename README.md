@@ -655,6 +655,32 @@ in a persistent home. A pasted host path into the backing home is offered as
 a guest path, `~/…`; **Tab** uses it. Enter saves the value as typed, even an
 invalid one, and Esc leaves the saved value unchanged.
 
+**Tab** can also complete directory names inside the running instance. This is
+off by default; turn it on per sandbox:
+
+```nix
+programs.nook.sandboxes.dev.directoryCompletion = true;
+```
+
+The guest then gets a socket unit in a directory the host shares with it.
+Nothing runs until you press Tab: the selector connects, and the guest starts
+`nk` as your guest user to list directories, so completion shows exactly what
+you can see inside. The selector, running as you on the host, reads the
+guest's answers, so a compromised guest can send it anything; it accepts only
+the expected shape, bounds every answer, shows no control characters, and never
+follows a link the guest puts in place of the socket. The guest also learns
+which directories you complete. Changing the option needs a restart of running
+instances.
+
+One match is filled in with its trailing `/`; typing `/` right after it steps
+over that slash, and the next Tab lists inside. Several matches fill in what
+they share and open a menu: typing narrows it without asking the guest again,
+Tab or ↓/↑ show a candidate in the input, Enter accepts it, and Esc goes back
+to what you typed. On a stopped instance, a second Tab starts it and then
+completes. An instance started before the option was turned on restarts on
+Ctrl+R pressed twice, which closes its open sessions. When completion fails or
+is turned off, the prompt says why, and you can still type a path and save it.
+
 When `nk cwd` changes a value, it prints where entries start now and the
 `nk cwd` command that restores the previous value. Instances started before an
 update ignore the setting until restarted, and refuse `--cwd` for any directory

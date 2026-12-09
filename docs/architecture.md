@@ -165,6 +165,29 @@ name. Older running generations ignore the
 setting until restarted. This translation does not add mounts or expose
 another instance's files.
 
+Entry-directory completion is off unless a sandbox sets `directoryCompletion`.
+Then the helper creates `directory-completion/` in the instance's runtime
+directory (empty at every start) and bind-mounts it at
+`/run/host/directory-completion`, where a guest user socket unit listens with
+`Accept=yes`. Nothing runs until the selector connects on the first Tab; each
+connection starts `nk --directory-completion-bridge` as the guest user, with
+the connection as stdin and stdout, and closing it ends the session. Questions
+are guest paths, each ending in NUL. Every question gets exactly one record,
+in order, so records match questions by counting. A record is a status and
+NUL-terminated fields, ended by an empty field: `0` with the subdirectory
+names, `1` with an error message, or `2` when the first byte of the next
+question cancelled a listing that had not finished. The bridge logs errors and
+cancellations to the guest journal.
+
+The guest is untrusted, and it owns the shared directory. The selector opens
+the socket with `openat2` beneath the runtime directory, refusing every
+symlink, checks that it is a socket, and connects through `/proc/self/fd`,
+so the guest cannot redirect it to another host socket. It accepts only the
+record shape above, bounds fields, names and records, decodes text lossily,
+ends the session on anything else, still filters every name, and gives up on
+an answer after a few seconds. No privileged helper is involved, and the mount
+exposes nothing of the host or of other instances.
+
 ## Filesystem and process isolation
 
 Each instance has a delegated cgroup and a disjoint private UID range. Container
