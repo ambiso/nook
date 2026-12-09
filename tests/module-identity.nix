@@ -73,6 +73,13 @@ let
   reservedForwardedEnvironment = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "DISPLAY" ];
   };
+  # The entry script reads NOOK_ENTRY_DIRECTORY from the helper only.
+  reservedEntryDirectory = evaluate {
+    home-manager.users.alice.programs.nook.sandboxes.dev.environment.NOOK_ENTRY_DIRECTORY = "/etc";
+  };
+  forwardedEntryDirectory = evaluate {
+    home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "NOOK_ENTRY_DIRECTORY" ];
+  };
   staleNook = pkgs.writeShellScriptBin "nk" "exit 99";
   stalePackageSet = pkgs.extend (_: _: { nook = staleNook; });
   stalePackageDefault =
@@ -152,6 +159,13 @@ assert lib.any (
 assert lib.any (
   a: !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: DISPLAY" a.message
 ) reservedForwardedEnvironment.home-manager.users.alice.assertions;
+assert lib.any (
+  a: !a.assertion && lib.hasInfix "cannot set Nook runtime variables: NOOK_ENTRY_DIRECTORY" a.message
+) reservedEntryDirectory.home-manager.users.alice.assertions;
+assert lib.any (
+  a:
+  !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: NOOK_ENTRY_DIRECTORY" a.message
+) forwardedEntryDirectory.home-manager.users.alice.assertions;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);

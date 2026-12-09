@@ -44,6 +44,7 @@ let
     "DBUS_SESSION_BUS_ADDRESS"
     "DBUS_SYSTEM_BUS_ADDRESS"
     "NOOK_FORWARDED_ENVIRONMENT"
+    "NOOK_ENTRY_DIRECTORY"
   ];
   resourceLimitNames = [
     "CPU"
@@ -447,6 +448,11 @@ let
       entry = pkgs.writeShellScript "sandbox-command-${name}" ''
         set -eu
 
+        # The helper names the instance's entry directory here. Read it before
+        # the guest's own environment loads, which must not decide it.
+        entry_directory=''${NOOK_ENTRY_DIRECTORY:-}
+        unset NOOK_ENTRY_DIRECTORY
+
         # Preserve only values explicitly forwarded by the trusted entry
         # helper. Static guest values load next, forwarded caller values
         # override them, and Nook's runtime invariants win last.
@@ -490,16 +496,16 @@ let
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
 
-        # The helper starts every entry in the home and names the instance's
-        # entry directory here, so a missing one falls back instead of failing.
-        if [[ -n "''${NOOK_ENTRY_DIRECTORY:-}" ]]; then
-          entry_directory=$NOOK_ENTRY_DIRECTORY
-          unset NOOK_ENTRY_DIRECTORY
+        # A guest module may export the name too; it never reaches commands.
+        unset NOOK_ENTRY_DIRECTORY
+        # The helper starts every entry in the home, so a missing entry
+        # directory falls back instead of failing.
+        if [[ -n "$entry_directory" ]]; then
           if ! cd -- "$entry_directory" 2>/dev/null; then
             echo "nook: cannot enter $entry_directory; starting in $HOME" >&2
           fi
-          unset entry_directory
         fi
+        unset entry_directory
         exec "$@"
       '';
 

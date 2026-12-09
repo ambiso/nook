@@ -2065,10 +2065,13 @@ pub fn enter(
         run.arg(format!("--setenv={assignment}"));
     }
     run.arg("--working-directory").arg(working_directory);
-    if let Some(directory) = entry_directory {
-        // The entry script changes to it, or warns and stays in the home.
-        run.arg(format!("--setenv=NOOK_ENTRY_DIRECTORY={directory}"));
-    }
+    // The entry script changes to it, or warns and stays in the home. Always
+    // set, empty for none: the command inherits the guest user manager's
+    // environment, so an unset name would let the guest's own value decide.
+    run.arg(format!(
+        "--setenv=NOOK_ENTRY_DIRECTORY={}",
+        entry_directory.unwrap_or_default()
+    ));
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         return crate::session_pty::run(
             run,

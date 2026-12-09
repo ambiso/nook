@@ -346,6 +346,34 @@ try:
     machine.succeed(as_owner("test ! -e ~/.sandbox/check/instances/main/entry-directory"))
     for host in ["/etc", "/tmp"]:
         assert entered(host) == ("/home/alice", "/home/alice"), host
+    # A guest's own NOOK_ENTRY_DIRECTORY (the pinned sandbox exports /etc
+    # from a NixOS module) must not override where the helper starts an
+    # entry: not the home, not --cwd, not a translated host directory.
+    def pinned(host, options=""):
+        cd = "cd " + shlex.quote(host) + " && "
+        return machine.succeed(
+            as_owner(cd + "nk launch pinned " + options + " -- pwd")
+        ).strip()
+
+    pinned("/tmp")
+    pinned_project = "/home/alice/.local/state/nook/pinned/instances/main/home/project"
+    machine.succeed(as_owner("mkdir -p " + shlex.quote(pinned_project)))
+    cases = [
+        ("/tmp", "--cwd '~'", "/home/alice"),
+        ("/tmp", "--no-cwd", "/home/alice"),
+        ("/tmp", "", "/home/alice"),
+        ("/tmp", "--cwd /tmp", "/tmp"),
+        (pinned_project, "--no-cwd", "/home/alice/project"),
+        (pinned_project, "", "/home/alice/project"),
+    ]
+    started = {(host, options): pinned(host, options) for host, options, _ in cases}
+    expected = {(host, options): directory for host, options, directory in cases}
+    assert started == expected, started
+    assert (
+        cli('launch pinned -- bash -c \'echo "${NOOK_ENTRY_DIRECTORY-unset}"\'').strip()
+        == "unset"
+    )
+    cli("stop pinned")
     # Starting another instance must not reuse this one's machine identity.
     first_machine_id = inside("cat /etc/machine-id").strip()
     inside("""

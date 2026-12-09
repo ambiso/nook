@@ -157,7 +157,11 @@ is a configured or `--cwd` directory that may be missing. Only generations
 whose profile sets `entryDirectoryFallback` accept it: the helper starts the
 entry in the home and passes the directory as `NOOK_ENTRY_DIRECTORY`, and the
 guest entry script changes to it, or warns and stays in the home, and unsets
-the variable. Older running generations ignore the setting until restarted. This translation does not add mounts or expose
+the variable. The helper always sets it, empty when there is none, and the
+script reads it before the guest's own environment loads: a value the guest
+exports itself never decides where an entry starts. `environment` and
+`hostEnvironment` refuse the name. Older running generations ignore the
+setting until restarted. This translation does not add mounts or expose
 another instance's files.
 
 ## Filesystem and process isolation
