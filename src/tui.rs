@@ -31,6 +31,9 @@ struct DeletePrompt {
     error: Option<String>,
 }
 
+mod directory_prompt;
+use directory_prompt::{DirectoryPrompt, Outcome};
+
 const STATUS_WIDTH: usize = 11;
 
 fn status_span(state: InstanceState) -> Span<'static> {
@@ -131,10 +134,20 @@ fn format_uptime(uptime: Option<u64>) -> String {
     }
 }
 
-fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<(Vec<Choice>, Vec<Usage>)> {
+type Refreshed = (Vec<Choice>, Vec<Usage>, Vec<Option<String>>);
+
+fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<Refreshed> {
     let entries = choices(profiles)?;
     let usage = monitor.sample(profiles, &entries);
-    Ok((entries, usage))
+    let directories = entries
+        .iter()
+        .map(|entry| {
+            profiles[entry.profile]
+                .entry_directory(&entry.instance)
+                .unwrap_or(None)
+        })
+        .collect();
+    Ok((entries, usage, directories))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,11 +319,12 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             .map(|profile| palette.color(&profile.values["name"]))
             .collect();
         let mut monitor = UsageMonitor::default();
-        let (mut entries, mut usage) = refresh(profiles, &mut monitor)?;
+        let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
         let mut selection = ListState::default().with_selected(Some(0));
         let mut refreshed = Instant::now();
         let mut prompt: Option<NamePrompt> = None;
         let mut deletion: Option<DeletePrompt> = None;
+        let mut directory_prompt: Option<DirectoryPrompt> = None;
         let mut status: Option<String> = None;
         let mut query = String::new();
         let mut search_draft: Option<String> = None;
@@ -370,6 +384,12 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
                     spans.push(status_span(choice.state));
                     spans.push(Span::raw(metrics));
+                    if let Some(directory) = &directories[row.entry] {
+                        spans.push(Span::styled(
+                            format!("  {directory}"),
+                            Style::new().add_modifier(Modifier::DIM),
+                        ));
+                    }
                     let line = Line::from(spans);
                     if row.matches {
                         ListItem::new(line)
@@ -392,7 +412,7 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 let help = status.as_deref().unwrap_or(if visible.is_empty() {
                     "No matching instances"
                 } else {
-                    "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   s: stop   d: delete   q: quit"
+                    "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   c: cwd   s: stop   d: delete   q: quit"
                 });
                 frame.render_widget(
                     Paragraph::new(format!("{search_line}\n{help}")).wrap(Wrap { trim: false }),
@@ -452,6 +472,33 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                         popup,
                     );
                 }
+                if let Some(directory_prompt) = &directory_prompt {
+                    let area = frame.area();
+                    // Host paths are long; prefer width and let them wrap.
+                    let width = area.width.saturating_sub(4).min(100);
+                    let lines = directory_prompt.lines();
+                    // Fit the menu; borders take two rows, wrapping maybe a few more.
+                    let wanted = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+                    let height = area.height.min(wanted);
+                    let popup = Rect::new(
+                        area.x + (area.width - width) / 2,
+                        area.y + (area.height - height) / 2,
+                        width,
+                        height,
+                    );
+                    let choice = &directory_prompt.choice;
+                    frame.render_widget(Clear, popup);
+                    frame.render_widget(
+                        Paragraph::new(lines)
+                            .block(Block::bordered().title(format!(
+                                " Entry directory · {}/{} ",
+                                profiles[choice.profile].get("name").unwrap_or("?"),
+                                choice.instance,
+                            )))
+                            .wrap(Wrap { trim: false }),
+                        popup,
+                    );
+                }
             })?;
             if event::poll(Duration::from_millis(250))?
                 && let Event::Key(key) = event::read()?
@@ -461,6 +508,29 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 }
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     return Ok(None);
+                }
+                if let Some(input) = &mut directory_prompt {
+                    match input.key(key) {
+                        Outcome::Stay => (),
+                        Outcome::Cancel => {
+                            status = Some(format!(
+                                "Entry directory of {}/{} unchanged",
+                                profiles[input.choice.profile].get("name").unwrap_or("?"),
+                                input.choice.instance
+                            ));
+                            directory_prompt = None;
+                        }
+                        Outcome::Save => match input.save(&profiles[input.choice.profile]) {
+                            Ok(message) => {
+                                status = Some(message);
+                                directory_prompt = None;
+                                (entries, usage, directories) = refresh(profiles, &mut monitor)?;
+                                refreshed = Instant::now();
+                            }
+                            Err(error) => input.error = Some(error.to_string()),
+                        },
+                    }
+                    continue;
                 }
                 if let Some(input) = &mut deletion {
                     match key.code {
@@ -474,7 +544,8 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                             match delete_instance(&profiles[choice.profile], &choice.instance) {
                                 Ok(()) => {
                                     deletion = None;
-                                    (entries, usage) = refresh(profiles, &mut monitor)?;
+                                    (entries, usage, directories) =
+                                        refresh(profiles, &mut monitor)?;
                                     refreshed = Instant::now();
                                 }
                                 Err(error) => input.error = Some(error.to_string()),
@@ -595,7 +666,7 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                                 ));
                                 continue;
                             }
-                            (entries, usage) = refresh(profiles, &mut monitor)?;
+                            (entries, usage, directories) = refresh(profiles, &mut monitor)?;
                             refreshed = Instant::now();
                         }
                     }
@@ -613,15 +684,32 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                             }
                         }
                     }
+                    KeyCode::Char('c') => {
+                        if let Some(choice) = selected_choice {
+                            if choice.instance.starts_with("e-") {
+                                status = Some(
+                                    "Ephemeral instances have no saved entry directory; \
+                                     use `nk launch --cwd DIR`"
+                                        .into(),
+                                );
+                                continue;
+                            }
+                            match DirectoryPrompt::open(&profiles[choice.profile], choice) {
+                                Ok(input) => directory_prompt = Some(input),
+                                Err(error) => status = Some(error.to_string()),
+                            }
+                        }
+                    }
                     _ => (),
                 }
             }
             // Avoid re-querying systemd for every frame or cursor movement.
             if prompt.is_none()
                 && deletion.is_none()
+                && directory_prompt.is_none()
                 && refreshed.elapsed() >= Duration::from_secs(2)
             {
-                (entries, usage) = refresh(profiles, &mut monitor)?;
+                (entries, usage, directories) = refresh(profiles, &mut monitor)?;
                 refreshed = Instant::now();
             }
         }

@@ -12,7 +12,7 @@ use nook::{
     config::{
         self, Profile, Result, catalog, valid_forwarded_environment_assignment, valid_instance,
     },
-    desktop, host_paths, storage,
+    desktop, entry_directory, host_paths, storage,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +20,7 @@ use std::{
     env, fs,
     io::{self, IsTerminal, Read, Write},
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus},
 };
 
@@ -46,6 +46,8 @@ enum Action {
     List(List),
     /// Print an instance's persistent host home directory
     Path(Instance),
+    /// Show or set the directory an instance's shells and commands start in
+    Cwd(Cwd),
     /// Launch an instance if necessary, then run a command or shell
     #[command(visible_aliases = ["l", "start", "s"])]
     Launch(Launch),
@@ -132,6 +134,27 @@ struct Launch {
     /// Require an already running instance instead of starting it
     #[arg(long, conflicts_with = "ephemeral")]
     join: bool,
+    /// Start in this guest directory, whatever the saved one or the host directory
+    ///
+    /// DIR is ~/DIR, DIR or ./DIR relative to the guest home, or any absolute
+    /// guest path; quote '~/DIR' so the host shell does not expand it. It wins
+    /// over the saved entry directory (see `nk cwd`) and over the host
+    /// directory, even when `nk` runs inside the instance's backing home.
+    /// `--cwd '~'` always starts in the guest home. A missing directory starts
+    /// in the home with a warning from the guest. Applies to this entry only.
+    #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::Other)]
+    cwd: Option<String>,
+    // The help's last sentence is for users who expect `--no-cwd` to mean
+    // "start in the home": from inside the backing home it does not, and
+    // `--cwd '~'` is what they want.
+    /// Ignore the saved entry directory for this entry
+    ///
+    /// Starts as if no entry directory were saved: a host directory inside the
+    /// instance's backing home still opens the matching guest directory, and
+    /// anywhere else starts in the guest home. Use `--cwd '~'` to start in the
+    /// guest home regardless of the host directory.
+    #[arg(long, conflicts_with = "cwd")]
+    no_cwd: bool,
     /// Command after --; GUI and shell wrappers accept application arguments
     #[arg(last = true)]
     command: Vec<String>,
@@ -159,6 +182,18 @@ struct LaunchDesktop {
 struct SyncDesktopEntries {
     /// Only this profile; otherwise every profile, removing stale launchers
     profile: Option<String>,
+}
+
+#[derive(Args)]
+struct Cwd {
+    #[command(flatten)]
+    selection: Instance,
+    /// ~/DIR, DIR or ./DIR relative to the guest home, or any absolute guest path
+    #[arg(conflicts_with = "unset", value_hint = clap::ValueHint::Other)]
+    directory: Option<String>,
+    /// Remove the setting; entries start in the sandbox home again
+    #[arg(long)]
+    unset: bool,
 }
 
 #[derive(Args)]
@@ -446,7 +481,14 @@ fn launch(
     command: &[String],
     start_if_stopped: bool,
     entry_point: EntryPoint,
+    choice: entry_directory::Choice<'_>,
 ) -> Result<i32> {
+    // Refuse an unusable --cwd before starting anything, such as a new
+    // ephemeral instance; entry checks it again against the running home.
+    if let entry_directory::Choice::Override(value) = choice {
+        entry_directory::resolve(Path::new(profile.get("home")?), value)
+            .map_err(|reason| format!("--cwd {value}: {reason}"))?;
+    }
     if !is_running(profile, instance) {
         if !start_if_stopped {
             return Err("instance is not running; omit --join to start it".into());
@@ -468,6 +510,34 @@ fn launch(
         arguments.push(executable.to_owned());
     }
     arguments.extend_from_slice(command);
+    // pkexec replaces the host working directory. Translate it while still
+    // unprivileged, then carry it as data to the guest user service. Only a
+    // host directory inside the instance's backing home is translated; from
+    // anywhere else, the instance's own entry directory applies.
+    let entry =
+        running.entry_working_directory(instance, env::current_dir().ok().as_deref(), choice)?;
+    if let Some(warning) = entry.warning {
+        eprintln!("nk: {warning}");
+    }
+    let mut enter = entry_command(profile, instance, &boot, &entry.start)?;
+    // pkexec deliberately sanitizes its environment. Carry only variables
+    // selected by the root-installed profile; the privileged helper validates
+    // the same allow-list against the pinned running generation.
+    for assignment in forwarded_environment(&running) {
+        enter.arg("--host-environment").arg(assignment);
+    }
+    enter.arg("--").args(arguments);
+    Ok(enter.status()?.code().unwrap_or(1))
+}
+
+/// The privileged entry into a running instance, up to the `--` before the
+/// guest command, which the caller appends with any forwarded environment.
+fn entry_command(
+    profile: &Profile,
+    instance: &str,
+    boot: &config::RunningInstance,
+    start: &entry_directory::Start,
+) -> Result<Command> {
     // systemd's machine bus transport needs host privileges to enter the
     // machine namespaces. Polkit authorizes the separate, narrow privileged
     // helper, which validates the installed profile and enters as its owner.
@@ -480,21 +550,20 @@ fn launch(
     if let Some(machine) = boot.boot_machine() {
         enter.arg("--expected-machine").arg(machine);
     }
-    // pkexec replaces the host working directory. Translate it while still
-    // unprivileged, then carry it as data to the guest user service.
-    if let Ok(directory) = env::current_dir() {
-        enter
-            .arg("--entry-directory")
-            .arg(running.guest_working_directory(instance, &directory)?);
+    enter.args(directory_arguments(start));
+    Ok(enter)
+}
+
+/// The helper flag for where an entry starts: a working directory is a
+/// translated host directory, used as is; an entry directory is configured and
+/// may be missing, so the guest falls back to the home.
+fn directory_arguments(start: &entry_directory::Start) -> Vec<&std::ffi::OsStr> {
+    use entry_directory::Start;
+    match start {
+        Start::Home => Vec::new(),
+        Start::Working(directory) => vec!["--working-directory".as_ref(), directory.as_os_str()],
+        Start::Configured(directory) => vec!["--entry-directory".as_ref(), directory.as_os_str()],
     }
-    // pkexec deliberately sanitizes its environment. Carry only variables
-    // selected by the root-installed profile; the privileged helper validates
-    // the same allow-list against the pinned running generation.
-    for assignment in forwarded_environment(&running) {
-        enter.arg("--host-environment").arg(assignment);
-    }
-    enter.arg("--").args(arguments);
-    Ok(enter.status()?.code().unwrap_or(1))
 }
 
 #[derive(Clone)]
@@ -532,6 +601,7 @@ struct ListedInstance<'a> {
     profile: &'a str,
     instance: &'a str,
     running: bool,
+    entry_directory: Option<String>,
     #[serde(flatten)]
     usage: usage::Usage,
 }
@@ -635,6 +705,9 @@ fn print_choices(profiles: &[Profile], choices: &[Choice], format: ListFormat) -
                 profile: profiles[choice.profile].get("name")?,
                 instance: &choice.instance,
                 running: choice.state.running,
+                entry_directory: profiles[choice.profile]
+                    .entry_directory(&choice.instance)
+                    .unwrap_or(None),
                 usage: usage.next().unwrap_or_default(),
             })
         })
@@ -652,6 +725,109 @@ fn print_instance_path(profile: &Profile, instance: &str) -> Result<()> {
         )
     })?;
     println!("{}", path.display());
+    Ok(())
+}
+
+/// Quote one word for a POSIX shell like Nix's `lib.escapeShellArg`: words of
+/// ASCII letters, digits and `,._+:@%/-` stay as they are; anything else,
+/// including `~` and the empty word, is single-quoted.
+fn escape_shell_arg(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b",._+:@%/-".contains(&byte))
+    {
+        word.into()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// Like Nix's `lib.escapeShellArgs`: quote each word and join with spaces.
+fn escape_shell_args<S: AsRef<str>>(words: &[S]) -> String {
+    words
+        .iter()
+        .map(|word| escape_shell_arg(word.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The `nk cwd` command that sets `value` again, or removes the setting.
+fn entry_directory_command(profile: &str, instance: &str, value: Option<&str>) -> String {
+    let mut words = vec!["nk", "cwd", profile];
+    if let Some(name) = instance.strip_prefix("n-") {
+        words.extend(["--name", name]);
+    }
+    match value {
+        // `--` keeps a value that starts with `-` from reading as an option.
+        Some(value) => words.extend(["--", value]),
+        None => words.push("--unset"),
+    }
+    escape_shell_args(&words)
+}
+
+/// What `nk cwd` prints after a change: where entries start now, and how to
+/// restore the previous value.
+fn entry_directory_changed(
+    profile: &str,
+    instance: &str,
+    value: Option<&str>,
+    previous: Option<&str>,
+) -> String {
+    let now = match value {
+        Some(value) => format!("{profile}/{instance} starts in {value}"),
+        None => format!("{profile}/{instance} starts in its home again"),
+    };
+    format!(
+        "{now}\nTo restore the previous entry directory, run:\n  {}\n",
+        entry_directory_command(profile, instance, previous)
+    )
+}
+
+fn configure_entry_directory(profile: &Profile, instance: &str, request: &Cwd) -> Result<()> {
+    if instance.starts_with("e-") {
+        return Err(
+            "ephemeral instances have no saved entry directory; use `nk launch --cwd DIR`".into(),
+        );
+    }
+    if instance != "main"
+        && !profile
+            .saved_instances()?
+            .iter()
+            .any(|saved| saved == instance)
+    {
+        return Err(format!(
+            "{}/{instance} does not exist; launch it once to create it",
+            profile.get("name")?
+        )
+        .into());
+    }
+    if request.directory.is_none() && !request.unset {
+        let saved = profile.entry_directory(instance).map_err(|error| {
+            format!(
+                "cannot read the entry directory: {error}; `{}` removes it",
+                entry_directory_command(profile.get("name").unwrap_or("?"), instance, None)
+            )
+        })?;
+        if let Some(value) = saved {
+            println!("{value}");
+        }
+        return Ok(());
+    }
+    let value = request
+        .directory
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    if let Some(value) = value
+        && let Err(reason) = entry_directory::resolve(Path::new(profile.get("home")?), value)
+    {
+        eprintln!("nk: warning: {reason}; saved anyway, but entries will start in the home");
+    }
+    let previous = profile.set_entry_directory(instance, value)?;
+    print!(
+        "{}",
+        entry_directory_changed(profile.get("name")?, instance, value, previous.as_deref())
+    );
     Ok(())
 }
 
@@ -782,6 +958,7 @@ fn run() -> Result<i32> {
                 &[],
                 true,
                 EntryPoint::Command,
+                entry_directory::Choice::Saved,
             ),
             None => Ok(0),
         };
@@ -794,6 +971,11 @@ fn run() -> Result<i32> {
         Action::Path(request) => {
             let profile = find_profile(&profiles, &request.profile)?;
             print_instance_path(profile, &request.id())?;
+            Ok(0)
+        }
+        Action::Cwd(request) => {
+            let profile = find_profile(&profiles, &request.selection.profile)?;
+            configure_entry_directory(profile, &request.selection.id(), &request)?;
             Ok(0)
         }
         Action::Stop(request) => {
@@ -831,7 +1013,14 @@ fn run() -> Result<i32> {
                 .ok_or("missing desktop entry ID")?;
             let mut command = vec![id];
             command.extend(request.arguments);
-            launch(profile, "main", &command, true, EntryPoint::Desktop)
+            launch(
+                profile,
+                "main",
+                &command,
+                true,
+                EntryPoint::Desktop,
+                entry_directory::Choice::Saved,
+            )
         }
         action => {
             let (request, entry_point) = match action {
@@ -845,12 +1034,18 @@ fn run() -> Result<i32> {
             } else {
                 request.selection.id()
             };
+            let choice = match (&request.cwd, request.no_cwd) {
+                (Some(directory), _) => entry_directory::Choice::Override(directory),
+                (None, true) => entry_directory::Choice::Ignore,
+                (None, false) => entry_directory::Choice::Saved,
+            };
             launch(
                 profile,
                 &instance,
                 &request.command,
                 !request.join,
                 entry_point,
+                choice,
             )
         }
     }
@@ -870,6 +1065,7 @@ fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use std::os::unix::ffi::OsStrExt;
 
     #[test]
     fn cli_definition_is_consistent() {
@@ -952,6 +1148,7 @@ mod tests {
                 profile: "dev",
                 instance: "main",
                 running: true,
+                entry_directory: Some("~/nixos".into()),
                 usage: usage::Usage {
                     uptime_seconds: Some(3600),
                     cpu_percent: Some(12.5),
@@ -964,6 +1161,7 @@ mod tests {
                 profile: "dev",
                 instance: "n-example",
                 running: false,
+                entry_directory: None,
                 usage: usage::Usage::default(),
             },
         ];
@@ -996,6 +1194,8 @@ mod tests {
         assert!(decoded[1].get("memory_current_bytes").unwrap().is_null());
         assert_eq!(decoded[0]["swap_bytes"], 0);
         assert!(decoded[1].get("cpu_percent").unwrap().is_null());
+        assert_eq!(decoded[0]["entry_directory"], "~/nixos");
+        assert!(decoded[1].get("entry_directory").unwrap().is_null());
 
         let mut output = Vec::new();
         write_choices(&entries, ListFormat::Json, true, false, &mut output).unwrap();
@@ -1049,5 +1249,139 @@ mod tests {
         assert!(request.all);
 
         assert!(Cli::try_parse_from(["nk", "stop"]).is_err());
+    }
+
+    #[test]
+    fn cwd_shows_sets_or_unsets_one_instance() {
+        let cli = Cli::try_parse_from(["nk", "cwd", "dev", "--name", "nixos", "~/nixos"]).unwrap();
+        let Some(Action::Cwd(request)) = cli.command else {
+            panic!("expected cwd command");
+        };
+        assert_eq!(request.selection.id(), "n-nixos");
+        assert_eq!(request.directory.as_deref(), Some("~/nixos"));
+        assert!(!request.unset);
+
+        let cli = Cli::try_parse_from(["nk", "cwd", "dev", "--unset"]).unwrap();
+        let Some(Action::Cwd(request)) = cli.command else {
+            panic!("expected cwd command");
+        };
+        assert_eq!(request.selection.id(), "main");
+        assert!(request.unset && request.directory.is_none());
+
+        assert!(Cli::try_parse_from(["nk", "cwd", "dev", "src", "--unset"]).is_err());
+    }
+
+    #[test]
+    fn shell_words_are_quoted_like_nix_escape_shell_arg() {
+        for (value, word) in [
+            ("nixos", "nixos"),
+            ("/home/alice/nixos", "/home/alice/nixos"),
+            ("./src/nook", "./src/nook"),
+            ("-x", "-x"),
+            ("a,b.c_d+e:f@g%h", "a,b.c_d+e:f@g%h"),
+            ("~/nixos", "'~/nixos'"),
+            ("~", "'~'"),
+            ("a=b", "'a=b'"),
+            ("~/my dir", "'~/my dir'"),
+            ("it's", r"'it'\''s'"),
+            ("$HOME/x", "'$HOME/x'"),
+            ("café", "'café'"),
+            ("", "''"),
+        ] {
+            assert_eq!(escape_shell_arg(value), word, "{value}");
+        }
+        assert_eq!(escape_shell_args(&["nk", "cwd", "~", ""]), "nk cwd '~' ''");
+    }
+
+    #[test]
+    fn cwd_changes_print_where_entries_start_and_how_to_restore() {
+        assert_eq!(
+            entry_directory_changed("dev", "n-nixos", Some("~/new/path"), Some("~/nixos")),
+            "dev/n-nixos starts in ~/new/path\n\
+             To restore the previous entry directory, run:\n  \
+             nk cwd dev --name nixos -- '~/nixos'\n"
+        );
+        assert_eq!(
+            entry_directory_changed("dev", "main", None, Some("-odd")),
+            "dev/main starts in its home again\n\
+             To restore the previous entry directory, run:\n  \
+             nk cwd dev -- -odd\n"
+        );
+        assert_eq!(
+            entry_directory_command("dev", "n-nixos", None),
+            "nk cwd dev --name nixos --unset"
+        );
+        // The printed command parses back to the same request.
+        let cli = Cli::try_parse_from(["nk", "cwd", "dev", "--", "-odd"]).unwrap();
+        let Some(Action::Cwd(request)) = cli.command else {
+            panic!("expected cwd command");
+        };
+        assert_eq!(request.directory.as_deref(), Some("-odd"));
+    }
+
+    #[test]
+    fn launch_takes_cwd_or_no_cwd_for_one_entry() {
+        let parse = |arguments: &[&str]| -> std::result::Result<_, clap::Error> {
+            let cli = Cli::try_parse_from(arguments)?;
+            match cli.command {
+                Some(Action::Launch(request) | Action::Shell(request)) => {
+                    Ok((request.cwd, request.no_cwd))
+                }
+                _ => panic!("expected an entry"),
+            }
+        };
+        assert_eq!(
+            parse(&["nk", "launch", "dev", "--cwd", "~/src", "--", "pwd"]).unwrap(),
+            (Some("~/src".into()), false)
+        );
+        assert_eq!(
+            parse(&["nk", "shell", "dev", "--ephemeral", "--cwd", "/etc"]).unwrap(),
+            (Some("/etc".into()), false)
+        );
+        assert_eq!(
+            parse(&["nk", "launch", "dev", "--no-cwd"]).unwrap(),
+            (None, true)
+        );
+        assert!(parse(&["nk", "launch", "dev", "--cwd", "/etc", "--no-cwd"]).is_err());
+        let help = Cli::command()
+            .find_subcommand_mut("launch")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("--cwd '~'"), "{help}");
+        assert!(help.contains("--no-cwd"), "{help}");
+    }
+
+    #[test]
+    fn entries_name_a_working_or_an_entry_directory() {
+        use entry_directory::Start;
+        assert!(directory_arguments(&Start::Home).is_empty());
+        assert_eq!(
+            directory_arguments(&Start::Working("/home/test/src".into())),
+            ["--working-directory", "/home/test/src"]
+        );
+        assert_eq!(
+            directory_arguments(&Start::Configured("/etc".into())),
+            ["--entry-directory", "/etc"]
+        );
+    }
+
+    #[test]
+    fn cwd_refuses_values_that_are_not_utf8() {
+        use std::ffi::OsStr;
+        let value = OsStr::from_bytes(b"~/caf\xe9");
+        assert!(
+            Cli::try_parse_from([OsStr::new("nk"), "cwd".as_ref(), "dev".as_ref(), value]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                OsStr::new("nk"),
+                "launch".as_ref(),
+                "dev".as_ref(),
+                "--cwd".as_ref(),
+                value
+            ])
+            .is_err()
+        );
     }
 }

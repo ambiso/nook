@@ -27,6 +27,7 @@ pub const RUNTIME_ENVIRONMENT_NAMES: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "DBUS_SYSTEM_BUS_ADDRESS",
     "NOOK_FORWARDED_ENVIRONMENT",
+    "NOOK_ENTRY_DIRECTORY",
 ];
 
 pub fn valid_forwarded_environment_assignment(assignment: &str, allowed_names: &[String]) -> bool {
@@ -385,10 +386,16 @@ impl Profile {
         )))
     }
 
-    pub fn guest_working_directory(&self, instance: &str, directory: &Path) -> Result<PathBuf> {
+    /// Translate a host directory inside this instance's backing home to the
+    /// matching guest path. `None` when the directory lies elsewhere.
+    pub fn guest_working_directory(
+        &self,
+        instance: &str,
+        directory: &Path,
+    ) -> Result<Option<PathBuf>> {
         let home = PathBuf::from(self.get("home")?);
         let Some(host_home) = self.persistent_home(instance)? else {
-            return Ok(home);
+            return Ok(None);
         };
         // Resolve aliases such as ~/Projects before comparing paths. Only map
         // this instance's own backing home; matching another instance's home
@@ -397,9 +404,9 @@ impl Profile {
             (fs::canonicalize(host_home), fs::canonicalize(directory))
             && let Ok(relative) = directory.strip_prefix(host_home)
         {
-            return Ok(home.join(relative));
+            return Ok(Some(home.join(relative)));
         }
-        Ok(home)
+        Ok(None)
     }
 
     // A running guest may keep a contract-1 profile across a host rebuild.
@@ -867,14 +874,14 @@ mod tests {
         for path in [project, alias.join("project's %h/subdir")] {
             assert_eq!(
                 profile.guest_working_directory("main", &path).unwrap(),
-                Path::new("/home/test/Projects/project's %h/subdir"),
+                Some(PathBuf::from("/home/test/Projects/project's %h/subdir")),
             );
         }
         assert_eq!(
             profile
                 .guest_working_directory("main", &state.join("instances/main/home"))
                 .unwrap(),
-            Path::new("/home/test"),
+            Some(PathBuf::from("/home/test")),
         );
     }
 
@@ -891,7 +898,7 @@ mod tests {
 
         assert_eq!(
             profile.guest_working_directory("main", &project).unwrap(),
-            Path::new("/home/test/Projects/legacy"),
+            Some(PathBuf::from("/home/test/Projects/legacy")),
         );
         assert_eq!(
             profile.persistent_home("main").unwrap(),
@@ -921,14 +928,14 @@ mod tests {
         ] {
             assert_eq!(
                 profile.guest_working_directory(instance, path).unwrap(),
-                Path::new("/home/test"),
+                None,
             );
         }
         assert_eq!(
             profile
                 .guest_working_directory("n-project", &named_project)
                 .unwrap(),
-            Path::new("/home/test/Projects/named"),
+            Some(PathBuf::from("/home/test/Projects/named")),
         );
     }
 

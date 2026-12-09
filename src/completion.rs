@@ -61,6 +61,7 @@ fn command(preceding: &[OsString], default_catalog: PathBuf) -> clap::Command {
         "stop",
         "delete",
         "path",
+        "cwd",
     ] {
         command = command.mut_subcommand(action, |sub| {
             // Preserve argument order: mut_arg removes and re-appends positionals.

@@ -489,6 +489,17 @@ let
         ${lib.optionalString (
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
+
+        # The helper starts every entry in the home and names the instance's
+        # entry directory here, so a missing one falls back instead of failing.
+        if [[ -n "''${NOOK_ENTRY_DIRECTORY:-}" ]]; then
+          entry_directory=$NOOK_ENTRY_DIRECTORY
+          unset NOOK_ENTRY_DIRECTORY
+          if ! cd -- "$entry_directory" 2>/dev/null; then
+            echo "nook: cannot enter $entry_directory; starting in $HOME" >&2
+          fi
+          unset entry_directory
+        fi
         exec "$@"
       '';
 
@@ -757,6 +768,9 @@ let
             supervisorExecutable = "${launcher}/bin/.nook-root-wrapped";
             shell = "${lib.getExe shellPackage}";
             entry = entry;
+            # The entry script changes to NOOK_ENTRY_DIRECTORY itself and falls
+            # back to the home, so the helper may pass any guest directory.
+            entryDirectoryFallback = 1;
             homeManagerService = homeManagerServiceName;
             desktopLauncher = desktopLauncher;
             exportDesktopEntries = if cfg.exportDesktopEntries then 1 else 0;

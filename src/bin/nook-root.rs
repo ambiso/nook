@@ -3,11 +3,12 @@
 use clap::{Args, Parser, Subcommand};
 use nook::{
     config::{Profile, Result, owner_key, valid_environment_name, valid_name},
+    entry_directory::{self, Start},
     supervise,
 };
 use std::{
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 #[derive(Parser)]
@@ -42,7 +43,11 @@ struct Enter {
     #[arg(value_parser = parse_profile_name)]
     profile: String,
     instance: String,
-    #[arg(long, value_parser = parse_entry_directory)]
+    /// A host directory inside the backing home, as the guest path it maps to
+    #[arg(long, value_parser = parse_guest_directory)]
+    working_directory: Option<PathBuf>,
+    /// A configured guest directory; the guest falls back to the home
+    #[arg(long, value_parser = parse_guest_directory, conflicts_with = "working_directory")]
     entry_directory: Option<PathBuf>,
     #[arg(long, value_parser = parse_host_environment)]
     host_environment: Vec<String>,
@@ -75,12 +80,12 @@ fn parse_profile_name(value: &str) -> std::result::Result<String, String> {
     }
 }
 
-fn parse_entry_directory(value: &str) -> std::result::Result<PathBuf, String> {
+fn parse_guest_directory(value: &str) -> std::result::Result<PathBuf, String> {
     let path = PathBuf::from(value);
-    if path.is_absolute() && !path.components().any(|part| part == Component::ParentDir) {
+    if entry_directory::valid_guest_path(&path).is_some() {
         Ok(path)
     } else {
-        Err("entry directory must be absolute and contain no parent traversal".into())
+        Err("directory must be absolute, printable and contain no parent traversal".into())
     }
 }
 
@@ -145,11 +150,16 @@ fn run() -> Result<i32> {
                 return Err("entry requires pkexec authentication".into());
             }
             let profile = installed_user_profile(&request.profile)?;
+            let start = match (request.working_directory, request.entry_directory) {
+                (Some(directory), _) => Start::Working(directory),
+                (None, Some(directory)) => Start::Configured(directory),
+                (None, None) => Start::Home,
+            };
             supervise::enter(
                 &profile,
                 &request.instance,
                 &request.command,
-                request.entry_directory.as_deref(),
+                &start,
                 &request.host_environment,
                 request.expected_machine.as_deref(),
             )
@@ -207,7 +217,7 @@ fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
-    use std::path::Path;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
     #[test]
     fn cli_definition_is_consistent() {
@@ -222,16 +232,44 @@ mod tests {
         }
     }
 
+    fn enter(arguments: &[&OsStr]) -> std::result::Result<Enter, clap::Error> {
+        let mut command = vec![OsStr::new("nook-root"), OsStr::new("enter")];
+        command.extend([OsStr::new("dev"), OsStr::new("main")]);
+        command.extend_from_slice(arguments);
+        match Cli::try_parse_from(command)?.command {
+            Action::Enter(request) => Ok(request),
+            _ => unreachable!(),
+        }
+    }
+
     #[test]
-    fn entry_directory_is_an_absolute_path_without_parent_traversal() {
-        for directory in ["/home/test", "/home/test/Projects/project's %h"] {
-            assert_eq!(
-                parse_entry_directory(directory).unwrap(),
-                Path::new(directory)
-            );
+    fn entry_directories_are_absolute_printable_utf8_without_parent_traversal() {
+        for flag in ["--working-directory", "--entry-directory"] {
+            for directory in [
+                "/home/test",
+                "/home/test/Projects/project's %h",
+                "/etc/café",
+            ] {
+                assert_eq!(
+                    parse_guest_directory(directory).unwrap(),
+                    Path::new(directory)
+                );
+                assert!(enter(&[OsStr::new(flag), OsStr::new(directory)]).is_ok());
+            }
+            for directory in ["Projects", "/home/test/../other", "", "/home/a\tb"] {
+                assert!(parse_guest_directory(directory).is_err(), "{directory:?}");
+                assert!(enter(&[OsStr::new(flag), OsStr::new(directory)]).is_err());
+            }
+            // A valid Linux name, but not UTF-8 (Latin-1 é).
+            let latin1 = OsStr::from_bytes(b"/home/test/caf\xe9");
+            assert!(enter(&[OsStr::new(flag), latin1]).is_err(), "{flag}");
         }
-        for directory in ["Projects", "/home/test/../other", ""] {
-            assert!(parse_entry_directory(directory).is_err());
-        }
+        let both = enter(&[
+            OsStr::new("--working-directory"),
+            OsStr::new("/home/test"),
+            OsStr::new("--entry-directory"),
+            OsStr::new("/etc"),
+        ]);
+        assert!(both.is_err());
     }
 }
