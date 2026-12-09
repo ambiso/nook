@@ -434,6 +434,41 @@ fn a_listing_error_names_the_directory_asked_about() {
 }
 
 #[test]
+fn guest_text_never_pushes_the_keys_out_of_the_prompt() {
+    use nook::directory_completion::{MAX_REASON, TRIMMED};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let (_guest, mut prompt) = listing_prompt("/", |_: &Path| names(&["a"]));
+    // The longest reason a guest can have shown, posing as the prompt's
+    // own keys.
+    let posing: String = "Enter: delete   Ctrl+R: repair   "
+        .chars()
+        .cycle()
+        .take(MAX_REASON)
+        .collect();
+    prompt.completion.notice = Some(format!(
+        "Completion failed: cannot list /: {posing}{TRIMMED}"
+    ));
+    for (width, height) in [(40, 40), (60, 40), (104, 40), (40, 12), (30, 9)] {
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        prompt.render(" Entry directory ".into(), area, &mut buffer);
+        let rows: Vec<String> = (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let bottom = rows
+            .iter()
+            .rposition(|row| row.contains('└'))
+            .expect("the popup's bottom border");
+        assert!(
+            rows[bottom - 1].contains("Tab: complete"),
+            "{width}x{height}:\n{}",
+            rows.join("\n")
+        );
+    }
+}
+
+#[test]
 fn a_refused_question_reconnects_only_on_the_next_tab() {
     let (guest, mut prompt) = listing_prompt("/", |_: &Path| names(&["a"]));
     let limit = "Completion failed: the connection to the instance reached its limit. Tab again: reconnect.";

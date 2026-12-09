@@ -10,8 +10,11 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Widget, Wrap},
 };
 use std::path::PathBuf;
 
@@ -205,6 +208,27 @@ impl DirectoryPrompt {
 
     fn keys(&self) -> &'static str {
         self.completion.keys()
+    }
+
+    /// Draw the prompt as a popup centred in `area`, titled `title`.
+    pub(super) fn render(&self, title: String, area: Rect, buffer: &mut Buffer) {
+        // Host paths are long; prefer width and let them wrap.
+        let width = area.width.saturating_sub(4).min(100);
+        let lines = self.lines();
+        // Fit the menu; borders take two rows, wrapping maybe a few more.
+        let wanted = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+        let height = area.height.min(wanted);
+        let popup = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        Clear.render(popup, buffer);
+        Paragraph::new(lines)
+            .block(Block::bordered().title(title))
+            .wrap(Wrap { trim: false })
+            .render(popup, buffer);
     }
 
     pub(super) fn lines(&self) -> Vec<Line<'_>> {

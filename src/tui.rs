@@ -571,31 +571,14 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                     );
                 }
                 if let Some(directory_prompt) = &directory_prompt {
-                    let area = frame.area();
-                    // Host paths are long; prefer width and let them wrap.
-                    let width = area.width.saturating_sub(4).min(100);
-                    let lines = directory_prompt.lines();
-                    // Fit the menu; borders take two rows, wrapping maybe a few more.
-                    let wanted = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
-                    let height = area.height.min(wanted);
-                    let popup = Rect::new(
-                        area.x + (area.width - width) / 2,
-                        area.y + (area.height - height) / 2,
-                        width,
-                        height,
-                    );
                     let choice = &directory_prompt.choice;
-                    frame.render_widget(Clear, popup);
-                    frame.render_widget(
-                        Paragraph::new(lines)
-                            .block(Block::bordered().title(format!(
-                                " Entry directory · {}/{} ",
-                                profiles[choice.profile].get("name").unwrap_or("?"),
-                                choice.instance,
-                            )))
-                            .wrap(Wrap { trim: false }),
-                        popup,
+                    let title = format!(
+                        " Entry directory · {}/{} ",
+                        profiles[choice.profile].get("name").unwrap_or("?"),
+                        choice.instance,
                     );
+                    let area = frame.area();
+                    directory_prompt.render(title, area, frame.buffer_mut());
                 }
             })?;
             // Wake up sooner while Tab waits for the guest or for the
