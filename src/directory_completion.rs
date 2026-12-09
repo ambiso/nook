@@ -131,11 +131,23 @@ pub fn serve(
     log: impl Write + Send + 'static,
     list: impl Fn(&Path) -> io::Result<Vec<String>> + Send + Sync + 'static,
 ) {
+    serve_counting_from(0, input, output, log, list);
+}
+
+/// [`serve`], as if `counted` questions had been asked and answered before,
+/// so tests can reach the end of the count.
+fn serve_counting_from(
+    counted: u64,
+    input: impl Read,
+    output: impl Write + Send + 'static,
+    log: impl Write + Send + 'static,
+    list: impl Fn(&Path) -> io::Result<Vec<String>> + Send + Sync + 'static,
+) {
     let answers = Arc::new(Mutex::new(Answers {
         output,
         log,
-        asked: 0,
-        answered: 0,
+        asked: counted,
+        answered: counted,
         current: String::new(),
         closed: false,
     }));
@@ -649,6 +661,37 @@ mod tests {
             "{log}"
         );
         guest.end();
+    }
+
+    #[test]
+    fn a_question_beyond_the_count_ends_the_session() {
+        let (output, log) = (Shared::default(), Shared::default());
+        let (questions, mut input) = io::pipe().unwrap();
+        let server = {
+            let (output, log) = (output.clone(), log.clone());
+            thread::spawn(move || {
+                serve_counting_from(u64::MAX - 1, questions, output, log, |_: &Path| {
+                    Ok(vec!["nixos".into()])
+                })
+            })
+        };
+        // The last question that can be counted is answered.
+        input.write_all(b"/etc\0").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while records(&output.bytes()).len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(records(&output.bytes()), [listed(&["nixos"]), Ok(None)]);
+        // The next one cannot be counted, so it cannot be answered in order:
+        // the session ends, before end of file, and says why.
+        input.write_all(b"/etc\0").unwrap();
+        while !server.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(server.is_finished(), "still serving");
+        server.join().expect("the count overflowed");
+        assert_eq!(records(&output.bytes()), [listed(&["nixos"]), Ok(None)]);
+        assert_eq!(log.text(), "nk: too many questions in one session\n");
     }
 
     #[test]

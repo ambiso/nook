@@ -30,19 +30,25 @@ pub struct SocketSession {
 
 impl SocketSession {
     pub fn start(stream: UnixStream) -> io::Result<Self> {
+        Self::start_counting_from(0, stream)
+    }
+
+    /// [`Self::start`], as if `counted` questions had been asked and
+    /// answered before, so tests can reach the end of the count.
+    fn start_counting_from(counted: u64, stream: UnixStream) -> io::Result<Self> {
         let reader = stream.try_clone()?;
         let (sender, events) = mpsc::channel();
-        let asked = Arc::new(AtomicU64::new(0));
-        let counted = Arc::clone(&asked);
+        let asked = Arc::new(AtomicU64::new(counted));
+        let questions = Arc::clone(&asked);
         thread::spawn(move || {
             let mut reader = BufReader::new(reader);
             // Records read so far. Never more than the questions asked, so it
             // cannot overflow before the selector's own count would.
-            let mut question = 0;
+            let mut question = counted;
             loop {
                 let event = match read_record(&mut reader) {
                     // Every record answers one question, in order.
-                    Ok(Some(_)) if question >= counted.load(Ordering::SeqCst) => Event::Ended(
+                    Ok(Some(_)) if question >= questions.load(Ordering::SeqCst) => Event::Ended(
                         "Completion failed: the guest answered a question it was not asked.".into(),
                     ),
                     Ok(Some(Record::Listing(listing))) => {
@@ -196,6 +202,32 @@ mod tests {
             let _ = guest.read_to_end(&mut Vec::new());
         });
         assert_eq!(next(&mut malformed), Event::Ended(MALFORMED.into()));
+    }
+
+    #[test]
+    fn a_question_beyond_the_count_is_refused() {
+        let (host, mut guest) = UnixStream::pair().unwrap();
+        let mut session = SocketSession::start_counting_from(u64::MAX - 1, host).unwrap();
+        // The last question that can be counted is asked and answered.
+        assert_eq!(session.ask(Path::new("/etc")), Ok(u64::MAX));
+        guest.write_all(b"0\0nixos\0\0").unwrap();
+        assert_eq!(
+            next(&mut session),
+            Event::Answer {
+                question: u64::MAX,
+                listing: Ok(vec!["nixos".into()])
+            }
+        );
+        // The next one cannot be counted: refused, and never sent. The
+        // selector drops a session whose question fails and starts a new one.
+        assert_eq!(
+            session.ask(Path::new("/home")),
+            Err("Completion failed: too many questions in one session.".into())
+        );
+        drop(session);
+        let mut sent = Vec::new();
+        guest.read_to_end(&mut sent).unwrap();
+        assert_eq!(sent, b"/etc\0");
     }
 
     #[test]
