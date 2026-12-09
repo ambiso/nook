@@ -413,6 +413,29 @@ fn ended_sessions_are_replaced_on_the_next_tab() {
 }
 
 #[test]
+fn a_refused_question_reconnects_only_on_the_next_tab() {
+    let (guest, mut prompt) = listing_prompt("/", |_: &Path| names(&["a"]));
+    let limit = "Completion failed: the connection to the instance reached its limit. Tab again: reconnect.";
+    guest.borrow_mut().fail_request = Some(limit.into());
+    prompt.tab();
+    prompt.poll();
+    assert!(text(&prompt).contains(limit), "{}", text(&prompt));
+    // The session is dropped, and nothing connects by itself however long
+    // the prompt stays open.
+    assert_eq!(guest.borrow().open, 0);
+    for _ in 0..10 {
+        prompt.poll();
+    }
+    assert_eq!(guest.borrow().connects, 1);
+    // The next Tab connects afresh and completes.
+    guest.borrow_mut().fail_request = None;
+    prompt.tab();
+    prompt.poll();
+    assert_eq!(guest.borrow().connects, 2);
+    assert_eq!(prompt.input, "/a/");
+}
+
+#[test]
 fn a_stopped_instance_starts_on_the_second_tab_and_then_completes() {
     let (guest, mut prompt) = listing_prompt("/", |_: &Path| names(&["etc"]));
     guest.borrow_mut().refuse = Some(Unavailable::Stopped);

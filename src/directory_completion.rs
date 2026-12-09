@@ -721,6 +721,30 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_past_the_count_closes_instead_of_overflowing() {
+        // Unreachable through `serve`: only asked questions are answered,
+        // and asking stops at the end of the count first. Checked anyway.
+        let (output, log) = (Shared::default(), Shared::default());
+        let mut answers = Answers {
+            output: output.clone(),
+            log: log.clone(),
+            asked: u64::MAX,
+            answered: u64::MAX,
+            current: String::new(),
+            closed: false,
+        };
+        answers.answer(&Record::Cancelled, Some("cancelled /etc"));
+        assert!(answers.closed);
+        assert!(output.bytes().is_empty());
+        let closing = "nk: closing the completion connection: it reached its limit; the selector reconnects on the next Tab\n";
+        assert_eq!(log.text(), closing);
+        // Closed: nothing more is written or logged.
+        answers.answer(&Record::Cancelled, Some("cancelled /etc"));
+        assert!(output.bytes().is_empty());
+        assert_eq!(log.text(), closing);
+    }
+
+    #[test]
     fn end_of_file_ends_the_session_without_further_output() {
         // In the middle of a listing: it may finish, but writes nothing.
         let mut guest = Guest::start();
