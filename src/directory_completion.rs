@@ -60,6 +60,11 @@ const MAX_RECORD: usize = 1 << 20;
 
 pub const MALFORMED: &str = "Completion failed: the guest sent a malformed answer.";
 
+/// Why the guest ends a session that reached the end of its count of
+/// questions: answers match questions by counting, and past that they no
+/// longer would. A user reads it in the guest's journal.
+const LIMIT_REACHED: &str = "closing the completion connection: it reached its limit; the selector reconnects on the next Tab";
+
 type Listing = std::result::Result<Vec<String>, String>;
 
 /// The subdirectory names of `directory`, including symlinks to directories,
@@ -111,13 +116,25 @@ impl<W: Write, L: Write> Answers<W, L> {
         if self.closed {
             return;
         }
+        // Only a question that was asked is answered, so this never fails
+        // before the count of questions asked does; check it anyway.
+        let Some(answered) = self.answered.checked_add(1) else {
+            self.close(LIMIT_REACHED);
+            return;
+        };
         // If the host is gone, stdin closes too, which ends the session.
         let _ = self.output.write_all(&encode_record(record));
         let _ = self.output.flush();
         if let Some(note) = note {
             let _ = writeln!(self.log, "nk: {note}");
         }
-        self.answered += 1;
+        self.answered = answered;
+    }
+
+    /// End the session early: nothing more is written, and the log says why.
+    fn close(&mut self, reason: &str) {
+        let _ = writeln!(self.log, "nk: {reason}");
+        self.closed = true;
     }
 }
 
@@ -182,8 +199,13 @@ fn serve_counting_from(
             continue;
         }
         let bytes = question.take().unwrap_or_default();
-        state.asked += 1;
-        let number = state.asked;
+        // Answers match questions by counting; past the end of the count
+        // they no longer would. The host refuses to ask that many.
+        let Some(number) = state.asked.checked_add(1) else {
+            state.close(LIMIT_REACHED);
+            return;
+        };
+        state.asked = number;
         let Some(directory) = (!too_long).then(|| parse_question(&bytes)).flatten() else {
             // Every question is answered, or the host's count would drift.
             let error = Record::Listing(Err("invalid question".into()));
@@ -200,7 +222,7 @@ fn serve_counting_from(
                 return;
             };
             // Cancelled meanwhile: its record has been written already.
-            if state.asked == number && state.answered + 1 == number {
+            if state.asked == number && state.answered.checked_add(1) == Some(number) {
                 let note = listing.as_ref().err().cloned();
                 state.answer(&Record::Listing(listing), note.as_deref());
             }
@@ -266,7 +288,8 @@ pub fn encode_record(record: &Record) -> Vec<u8> {
 /// `None` means the input ended before the field started.
 fn read_field(input: &mut impl BufRead, budget: &mut usize) -> Result<Option<Vec<u8>>, String> {
     let mut field = Vec::new();
-    let limit = MAX_FIELD.min(*budget) + 1;
+    // At most MAX_FIELD + 1; saturating all the same, so nothing can wrap.
+    let limit = MAX_FIELD.min(*budget).saturating_add(1);
     let read = input
         .by_ref()
         .take(limit as u64)
@@ -691,7 +714,10 @@ mod tests {
         assert!(server.is_finished(), "still serving");
         server.join().expect("the count overflowed");
         assert_eq!(records(&output.bytes()), [listed(&["nixos"]), Ok(None)]);
-        assert_eq!(log.text(), "nk: too many questions in one session\n");
+        assert_eq!(
+            log.text(),
+            "nk: closing the completion connection: it reached its limit; the selector reconnects on the next Tab\n"
+        );
     }
 
     #[test]

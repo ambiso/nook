@@ -42,23 +42,29 @@ impl SocketSession {
         let questions = Arc::clone(&asked);
         thread::spawn(move || {
             let mut reader = BufReader::new(reader);
-            // Records read so far. Never more than the questions asked, so it
-            // cannot overflow before the selector's own count would.
+            // Records read so far, never more than the questions asked.
             let mut question = counted;
             loop {
                 let event = match read_record(&mut reader) {
-                    // Every record answers one question, in order.
-                    Ok(Some(_)) if question >= questions.load(Ordering::SeqCst) => Event::Ended(
-                        "Completion failed: the guest answered a question it was not asked.".into(),
-                    ),
-                    Ok(Some(Record::Listing(listing))) => {
-                        question += 1;
-                        Event::Answer { question, listing }
-                    }
-                    Ok(Some(Record::Cancelled)) => {
-                        question += 1;
-                        continue;
-                    }
+                    // Every record answers the next question, in order: one
+                    // that has been asked, so the count cannot overflow
+                    // before the selector's own count refuses a question.
+                    Ok(Some(record)) => match question
+                        .checked_add(1)
+                        .filter(|next| *next <= questions.load(Ordering::SeqCst))
+                    {
+                        None => Event::Ended(
+                            "Completion failed: the guest answered a question it was not asked."
+                                .into(),
+                        ),
+                        Some(next) => {
+                            question = next;
+                            match record {
+                                Record::Listing(listing) => Event::Answer { question, listing },
+                                Record::Cancelled => continue,
+                            }
+                        }
+                    },
                     Ok(None) => {
                         Event::Ended("Completion failed: the guest ended the session.".into())
                     }
@@ -93,8 +99,17 @@ impl Session for SocketSession {
         let question = encode_question(directory)
             .ok_or("Completion failed: the directory cannot be sent to the guest.")?;
         // Counted before it is sent: the answer may arrive before the write
-        // returns. If the write fails, the selector drops the session.
-        let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        // returns. If the write fails, the selector drops the session; so it
+        // does when the count is at its end, and the next session counts
+        // from 0.
+        let number = self
+            .asked
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |asked| {
+                asked.checked_add(1)
+            })
+            .ok()
+            .and_then(|previous| previous.checked_add(1))
+            .ok_or("Completion failed: the connection to the instance reached its limit. Tab again: reconnect.")?;
         self.stream
             .write_all(&question)
             .and_then(|()| self.stream.flush())
@@ -222,7 +237,7 @@ mod tests {
         // selector drops a session whose question fails and starts a new one.
         assert_eq!(
             session.ask(Path::new("/home")),
-            Err("Completion failed: too many questions in one session.".into())
+            Err("Completion failed: the connection to the instance reached its limit. Tab again: reconnect.".into())
         );
         drop(session);
         let mut sent = Vec::new();
