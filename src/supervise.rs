@@ -1524,7 +1524,10 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
             });
         }
     }
-    if profile.flag("directoryCompletion") {
+    // The selector never completes in an ephemeral instance (it has no saved
+    // entry directory), so it gets no share; without it, the guest's socket
+    // unit fails its ConditionPathIsDirectory and never listens.
+    if profile.flag("directoryCompletion") && !instance.starts_with("e-") {
         // The guest's completion socket unit listens in this directory, and
         // the selector connects from the host (nk's directory_completion.rs,
         // which never follows a link the guest puts here). Start empty, so no
