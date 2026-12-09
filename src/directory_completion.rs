@@ -395,13 +395,17 @@ pub fn is_unsafe_to_show(c: char) -> bool {
         )
 }
 
-/// Guest text made safe to show: lossy UTF-8, no control characters, short.
+/// Guest text made safe to show: lossy UTF-8, nothing that does not show as
+/// itself, and at most [`MAX_REASON`] characters, marked when cut.
 fn printable(text: &[u8]) -> String {
-    String::from_utf8_lossy(text)
+    let kept: Vec<char> = String::from_utf8_lossy(text)
         .chars()
-        .filter(|character| !character.is_control())
-        .take(160)
-        .collect()
+        .filter(|character| !is_unsafe_to_show(*character))
+        .collect();
+    match kept.get(..MAX_REASON) {
+        Some(shown) if kept.len() > MAX_REASON => shown.iter().collect::<String>() + TRIMMED,
+        _ => kept.into_iter().collect(),
+    }
 }
 
 /// Connect to the completion socket in `runtime`, an instance's host runtime

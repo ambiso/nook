@@ -7,6 +7,7 @@
 //! protocol in `nook::directory_completion`.
 
 use crate::{Lifecycle, entry_directory::resolve};
+use nook::directory_completion::is_unsafe_to_show;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Line,
@@ -140,11 +141,12 @@ impl Query {
         names
             .into_iter()
             // The guest is untrusted: a name must be one plain path component,
-            // and control characters could drive the terminal.
+            // control characters could drive the terminal, and format
+            // characters could make it look like another name.
             .filter(|name| {
                 !matches!(name.as_str(), "" | "." | "..")
                     && !name.contains('/')
-                    && !name.chars().any(char::is_control)
+                    && !name.chars().any(is_unsafe_to_show)
             })
             // Follow the shell convention: hidden directories need a leading dot.
             .filter(|name| {
