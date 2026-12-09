@@ -717,6 +717,9 @@ fn completions_list_the_guest_directory_and_trust_none_of_its_names() {
             "..",
             "a/b",
             "esc\u{1b}[2J",
+            "\u{202e}gpj.exe",
+            "zero\u{200b}width",
+            "line\u{2028}break",
             "",
             "nixos",
         ]

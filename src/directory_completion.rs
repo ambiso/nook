@@ -356,6 +356,45 @@ pub fn read_record(input: &mut impl BufRead) -> Result<Option<Record>, String> {
     Ok(Some(record))
 }
 
+/// Most characters of a guest's reason that are shown; a longer one is cut
+/// there and marked with [`TRIMMED`]. An honest reason, an I/O error's text,
+/// is far shorter, so only a misbehaving guest's reason is ever cut.
+pub const MAX_REASON: usize = 200;
+/// What marks a reason cut at [`MAX_REASON`].
+pub const TRIMMED: &str = "… (trimmed)";
+
+/// Whether `c` could disguise text from the guest instead of showing as
+/// itself: controls (`Cc`), format characters (`Cf`: bidi overrides and
+/// isolates, zero-width spaces and joiners, the byte order mark, invisible
+/// tags, …), and the line and paragraph separators.
+pub fn is_unsafe_to_show(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            u32::from(c),
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
+}
+
 /// Guest text made safe to show: lossy UTF-8, no control characters, short.
 fn printable(text: &[u8]) -> String {
     String::from_utf8_lossy(text)
@@ -682,6 +721,64 @@ mod tests {
             "{log}"
         );
         guest.end();
+    }
+
+    #[test]
+    fn characters_that_do_not_show_as_themselves_are_unsafe() {
+        let unsafe_ = [
+            '\u{1b}',
+            '\u{7f}',
+            '\u{9b}',
+            '\u{ad}',
+            '\u{200b}',
+            '\u{200d}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{feff}',
+            '\u{e0041}',
+        ];
+        for c in unsafe_ {
+            assert!(is_unsafe_to_show(c), "{c:?}");
+        }
+        for c in ['a', 'é', ' ', '😀', '/', '…', '\u{3000}', '\u{fffd}'] {
+            assert!(!is_unsafe_to_show(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn reasons_are_trimmed_only_past_the_limit_and_hide_nothing() {
+        let read = |reason: &str| {
+            let bytes = [b"1\0", reason.as_bytes(), b"\0\0"].concat();
+            read_record(&mut &bytes[..])
+        };
+        let reason = |text: String| Ok(Some(Record::Listing(Err(text))));
+        let exactly = "x".repeat(MAX_REASON);
+        assert_eq!(read(&exactly), reason(exactly.clone()));
+        assert_eq!(
+            read(&format!("{exactly}y")),
+            reason(format!("{exactly}{TRIMMED}"))
+        );
+        // Hidden characters go before counting: they can neither disguise
+        // the text nor push it past the limit.
+        assert_eq!(
+            read("txt.\u{202e}exe\u{200b}\u{2028}!"),
+            reason("txt.exe!".into())
+        );
+        let padded = format!("{exactly}{}", "\u{200b}".repeat(50));
+        assert_eq!(read(&padded), reason(exactly));
+    }
+
+    #[test]
+    fn honest_reasons_are_never_trimmed() {
+        // An honest reason is an I/O error's text, at most about 70
+        // characters for any Linux error number.
+        for code in 0..200 {
+            let reason = io::Error::from_raw_os_error(code).to_string();
+            assert!(reason.chars().count() <= MAX_REASON / 2, "{reason}");
+        }
     }
 
     #[test]
@@ -1215,7 +1312,10 @@ mod tests {
                     } else {
                         message
                     };
-                    Record::Listing(Err(message))
+                    // What the guest sent, as the host shows it (no message here
+                    // is long enough to be cut).
+                    let shown = message.chars().filter(|c| !is_unsafe_to_show(*c)).collect();
+                    Record::Listing(Err(shown))
                 }
                 record => record.clone(),
             }
@@ -1229,8 +1329,10 @@ mod tests {
         fn hostile_record() -> impl Strategy<Value = Vec<u8>> {
             let field = || {
                 prop_oneof![
-                    1 => Just(Vec::new()),
-                    3 => prop::collection::vec(1..=255u8, 1..16),
+                    2 => Just(Vec::new()),
+                    6 => prop::collection::vec(1..=255u8, 1..16),
+                    // Around the longest reason shown.
+                    1 => prop::collection::vec(1..=255u8, MAX_REASON - 10..MAX_REASON + 40),
                 ]
             };
             let real = || {
@@ -1296,11 +1398,15 @@ mod tests {
                         b"1" => {
                             let message = fields.next().filter(|message| !message.is_empty())?;
                             fields.next().filter(|end| end.is_empty())?;
-                            let shown: String = String::from_utf8_lossy(message)
+                            let kept: Vec<char> = String::from_utf8_lossy(message)
                                 .chars()
-                                .filter(|c| !c.is_control())
-                                .take(160)
+                                .filter(|c| !is_unsafe_to_show(*c))
                                 .collect();
+                            let shown = if kept.len() > MAX_REASON {
+                                kept[..MAX_REASON].iter().collect::<String>() + TRIMMED
+                            } else {
+                                kept.into_iter().collect()
+                            };
                             Some(Record::Listing(Err(shown)))
                         }
                         b"2" => {
@@ -1351,8 +1457,9 @@ mod tests {
                         // May be empty: a message of only control characters
                         // is not empty on the wire.
                         let shown = message.as_str();
-                        assert!(shown.chars().count() <= 160, "{message:?}");
-                        assert!(!shown.chars().any(char::is_control), "{message:?}");
+                        let most = MAX_REASON + TRIMMED.chars().count();
+                        assert!(shown.chars().count() <= most, "{message:?}");
+                        assert!(!shown.chars().any(is_unsafe_to_show), "{message:?}");
                     }
                     Ok(Some(Record::Cancelled)) | Ok(None) => {}
                     Err(reason) => assert_eq!(reason, MALFORMED),

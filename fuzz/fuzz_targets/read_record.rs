@@ -4,7 +4,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use nook::directory_completion::{MALFORMED, Record, encode_record, read_record};
+use nook::directory_completion::{
+    MALFORMED, MAX_REASON, Record, TRIMMED, encode_record, is_unsafe_to_show, read_record,
+};
 
 fuzz_target!(|data: &[u8]| {
     let mut input = data;
@@ -33,8 +35,9 @@ fuzz_target!(|data: &[u8]| {
             }
             Record::Listing(Err(message)) => {
                 let shown = message.as_str();
-                assert!(shown.chars().count() <= 160, "{message:?}");
-                assert!(!shown.chars().any(char::is_control), "{message:?}");
+                let most = MAX_REASON + TRIMMED.chars().count();
+                assert!(shown.chars().count() <= most, "{message:?}");
+                assert!(!shown.chars().any(is_unsafe_to_show), "{message:?}");
                 Record::Listing(Err(shown.to_owned()))
             }
             Record::Cancelled => record.clone(),
@@ -45,8 +48,10 @@ fuzz_target!(|data: &[u8]| {
         // record accepted with more or other bytes than the protocol allows
         // fails here.
         let lossless = std::str::from_utf8(consumed).is_ok_and(|text| {
-            !text.chars().any(|c| c != '\0' && c.is_control())
-                && text.split('\0').all(|field| field.chars().count() <= 160)
+            !text.chars().any(|c| c != '\0' && is_unsafe_to_show(c))
+                && text
+                    .split('\0')
+                    .all(|field| field.chars().count() <= MAX_REASON)
         });
         if lossless {
             assert_eq!(
