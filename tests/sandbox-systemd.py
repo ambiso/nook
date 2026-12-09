@@ -1212,6 +1212,22 @@ for desktop_id, query in [
         if line.split()[1].startswith("e-")
     )
     assert inside("uname -n", "--instance " + ephemeral).strip() == "check-" + ephemeral
+    # The selector never completes in an ephemeral instance (it has no saved
+    # entry directory), so check's directory completion stays off there: no
+    # shared directory on the host or in the guest, and no socket listening.
+    machine.fail(
+        "test -e /run/user/1000/sandbox/check/" + ephemeral + "/directory-completion"
+    )
+    inside(
+        """
+        test ! -e /run/host/directory-completion
+        if systemctl --user is-active --quiet sandbox-directory-completion.socket; then
+            echo "directory completion listens in an ephemeral instance" >&2
+            exit 1
+        fi
+    """,
+        "--instance " + ephemeral,
+    )
     cli("stop check --instance " + ephemeral)
     machine.fail("test -e /run/nook-ualice-check-" + ephemeral)
     inside(
