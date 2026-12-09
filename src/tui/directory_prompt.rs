@@ -214,9 +214,10 @@ impl DirectoryPrompt {
     pub(super) fn render(&self, title: String, area: Rect, buffer: &mut Buffer) {
         // Host paths are long; prefer width and let them wrap.
         let width = area.width.saturating_sub(4).min(100);
-        let lines = self.lines();
-        // Fit the menu; borders take two rows, wrapping maybe a few more.
-        let wanted = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+        let body = self.body();
+        // Fit the menu and the key line; borders take two rows, wrapping
+        // maybe a few more.
+        let wanted = u16::try_from(body.len() + 5).unwrap_or(u16::MAX);
         let height = area.height.min(wanted);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
@@ -225,13 +226,34 @@ impl DirectoryPrompt {
             height,
         );
         Clear.render(popup, buffer);
-        Paragraph::new(lines)
-            .block(Block::bordered().title(title))
+        let block = Block::bordered().title(title);
+        let inner = block.inner(popup);
+        block.render(popup, buffer);
+        // The key line keeps the last row: text above it, the guest's
+        // included, wraps and is cut within its own rows and can never
+        // take the keys' place.
+        let Some(above) = inner.height.checked_sub(1) else {
+            return;
+        };
+        let (body_area, keys_area) = (
+            Rect {
+                height: above,
+                ..inner
+            },
+            Rect {
+                y: inner.y + above,
+                height: 1,
+                ..inner
+            },
+        );
+        Paragraph::new(body)
             .wrap(Wrap { trim: false })
-            .render(popup, buffer);
+            .render(body_area, buffer);
+        Paragraph::new(self.key_line()).render(keys_area, buffer);
     }
 
-    pub(super) fn lines(&self) -> Vec<Line<'_>> {
+    /// Everything above the key line.
+    fn body(&self) -> Vec<Line<'_>> {
         let dim = Style::new().add_modifier(Modifier::DIM);
         let warning = Style::new().fg(Color::Yellow);
         let input = Line::from(vec![
@@ -276,7 +298,19 @@ impl DirectoryPrompt {
         }
         lines.push(Line::raw(""));
         lines.push(self.status().unwrap_or_else(|| Line::raw("")));
-        lines.push(Line::styled(self.keys(), dim));
+        lines
+    }
+
+    /// The key line, drawn in a row of its own below everything else.
+    fn key_line(&self) -> Line<'_> {
+        Line::styled(self.keys(), Style::new().add_modifier(Modifier::DIM))
+    }
+
+    /// Everything the prompt shows, the key line last, as the tests read it.
+    #[cfg(test)]
+    pub(super) fn lines(&self) -> Vec<Line<'_>> {
+        let mut lines = self.body();
+        lines.push(self.key_line());
         lines
     }
 
