@@ -413,6 +413,27 @@ fn ended_sessions_are_replaced_on_the_next_tab() {
 }
 
 #[test]
+fn a_listing_error_names_the_directory_asked_about() {
+    // The guest says only why; the prompt names the directory it asked
+    // about, never one the guest made up.
+    for (input, asked) in [("/ro", "/"), ("~/", "/home/test"), ("/etc/ni", "/etc")] {
+        let (_guest, mut prompt) = listing_prompt(input, |_: &Path| {
+            Err("Permission denied (os error 13)".into())
+        });
+        prompt.tab();
+        prompt.poll();
+        assert_eq!(
+            prompt.completion.notice.as_deref(),
+            Some(
+                format!("Completion failed: cannot list {asked}: Permission denied (os error 13)")
+                    .as_str()
+            ),
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_question_reconnects_only_on_the_next_tab() {
     let (guest, mut prompt) = listing_prompt("/", |_: &Path| names(&["a"]));
     let limit = "Completion failed: the connection to the instance reached its limit. Tab again: reconnect.";
@@ -554,10 +575,10 @@ fn a_failed_completion_explains_why_and_the_prompt_stays_usable() {
         (
             |guest| {
                 guest.borrow_mut().answer = Some(Box::new(|_: &Path| {
-                    Err("Completion failed: cannot list /root: Permission denied".into())
+                    Err("Permission denied (os error 13)".into())
                 }))
             },
-            "cannot list /root",
+            "Permission denied (os error 13)",
             true,
         ),
         (

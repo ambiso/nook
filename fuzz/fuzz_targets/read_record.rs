@@ -32,9 +32,7 @@ fuzz_target!(|data: &[u8]| {
                 record.clone()
             }
             Record::Listing(Err(message)) => {
-                let shown = message
-                    .strip_prefix("Completion failed: ")
-                    .expect("an error the host did not prefix");
+                let shown = message.as_str();
                 assert!(shown.chars().count() <= 160, "{message:?}");
                 assert!(!shown.chars().any(char::is_control), "{message:?}");
                 Record::Listing(Err(shown.to_owned()))

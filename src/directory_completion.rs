@@ -478,7 +478,7 @@ mod tests {
                 Ok(Some(Record::Cancelled)),
                 listed(&[]),
                 Ok(Some(Record::Listing(Err(
-                    "Completion failed: cannot list /root: denied".into()
+                    "cannot list /root: denied".into()
                 )))),
                 Ok(None),
             ]
@@ -487,7 +487,7 @@ mod tests {
         let bytes = encode_record(&Record::Listing(Err("\x1b[2J".into())));
         assert_eq!(
             records(&bytes)[0],
-            Ok(Some(Record::Listing(Err("Completion failed: [2J".into()))))
+            Ok(Some(Record::Listing(Err("[2J".into()))))
         );
     }
 
@@ -541,9 +541,7 @@ mod tests {
         );
         assert_eq!(
             read_record(&mut &b"1\0bad \xff byte\0\0"[..]),
-            Ok(Some(Record::Listing(Err(
-                "Completion failed: bad \u{fffd} byte".into()
-            ))))
+            Ok(Some(Record::Listing(Err("bad \u{fffd} byte".into()))))
         );
     }
 
@@ -662,14 +660,9 @@ mod tests {
         let long = [vec![b'/'; MAX_FIELD + 10], vec![0]].concat();
         guest.send(b"garbage\0/denied\0");
         let read = guest.records(2);
-        assert_eq!(
-            read[0],
-            Record::Listing(Err("Completion failed: invalid question".into()))
-        );
-        assert!(
-            matches!(&read[1], Record::Listing(Err(reason)) if reason.contains("cannot list /denied")),
-            "{read:?}"
-        );
+        assert_eq!(read[0], Record::Listing(Err("invalid question".into())));
+        // Only the reason crosses: the host names the directory it asked about.
+        assert_eq!(read[1], Record::Listing(Err("permission denied".into())));
         // An empty or overlong question is answered too, so counts stay aligned.
         guest.send(b"\0");
         guest.send(&long);
@@ -684,6 +677,32 @@ mod tests {
             "{log}"
         );
         guest.end();
+    }
+
+    #[test]
+    fn an_error_for_the_longest_question_still_fits_its_record() {
+        // The longest question the guest accepts. If its error repeated the
+        // path, the field would outgrow what the host reads, and an honest
+        // error would end the session as a malformed answer.
+        let path = format!("/{}", "a".repeat(MAX_FIELD - 1));
+        let (host, guest) = UnixStream::pair().unwrap();
+        let output = guest.try_clone().unwrap();
+        let server = thread::spawn(move || {
+            serve(guest, output, io::sink(), |_: &Path| {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            })
+        });
+        let mut writer = host.try_clone().unwrap();
+        writer
+            .write_all(&encode_question(Path::new(&path)).unwrap())
+            .unwrap();
+        let mut reader = BufReader::new(host);
+        assert_eq!(
+            read_record(&mut reader),
+            Ok(Some(Record::Listing(Err("permission denied".into()))))
+        );
+        writer.shutdown(std::net::Shutdown::Both).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
@@ -872,7 +891,7 @@ mod tests {
         fn answer(path: &Option<String>) -> Record {
             match path {
                 Some(path) => Record::Listing(Ok(vec![path.clone()])),
-                None => Record::Listing(Err("Completion failed: invalid question".into())),
+                None => Record::Listing(Err("invalid question".into())),
             }
         }
 
@@ -1191,7 +1210,7 @@ mod tests {
                     } else {
                         message
                     };
-                    Record::Listing(Err(format!("Completion failed: {message}")))
+                    Record::Listing(Err(message))
                 }
                 record => record.clone(),
             }
@@ -1277,7 +1296,7 @@ mod tests {
                                 .filter(|c| !c.is_control())
                                 .take(160)
                                 .collect();
-                            Some(Record::Listing(Err(format!("Completion failed: {shown}"))))
+                            Some(Record::Listing(Err(shown)))
                         }
                         b"2" => {
                             fields.next().filter(|end| end.is_empty())?;
@@ -1326,7 +1345,7 @@ mod tests {
                     Ok(Some(Record::Listing(Err(message)))) => {
                         // May be empty: a message of only control characters
                         // is not empty on the wire.
-                        let shown = message.strip_prefix("Completion failed: ").unwrap();
+                        let shown = message.as_str();
                         assert!(shown.chars().count() <= 160, "{message:?}");
                         assert!(!shown.chars().any(char::is_control), "{message:?}");
                     }

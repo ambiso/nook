@@ -63,7 +63,7 @@ fuzz_target!(|data: &[u8]| {
             }
             Record::Listing(Err(message)) => {
                 assert!(!accepted(question), "rejected {question:?}");
-                assert_eq!(message, "Completion failed: invalid question");
+                assert_eq!(message, "invalid question");
             }
             Record::Cancelled => {
                 assert!(accepted(question) && followed, "cancelled {question:?}");

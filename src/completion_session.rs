@@ -374,7 +374,7 @@ mod tests {
                     let path = path(index + 1, name);
                     let listing = match reply {
                         Reply::List => Ok(vec![path]),
-                        Reply::Fail => Err(format!("Completion failed: cannot list {path}")),
+                        Reply::Fail => Err(format!("cannot list {path}")),
                         Reply::Cancel => return None,
                     };
                     Some(Event::Answer {
