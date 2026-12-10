@@ -162,31 +162,46 @@ pub(super) fn plan(guest_home: &Path, input: &str) -> Plan {
     }
 }
 
+/// The names the guest listed that may be offered, sorted and without
+/// duplicates.
+pub(super) fn offerable(names: Vec<String>) -> Vec<String> {
+    names
+        .into_iter()
+        // The guest is untrusted: a name must be one plain path component,
+        // control characters could drive the terminal, and format
+        // characters could make it look like another name. U+FFFD marks
+        // bytes that were not UTF-8: no directory has the decoded name.
+        .filter(|name| {
+            !matches!(name.as_str(), "" | "." | "..")
+                && !name.contains('/')
+                && !name.contains(char::REPLACEMENT_CHARACTER)
+                && !name.chars().any(is_unsafe_to_show)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 impl Query {
-    /// Candidates from the names the guest listed, each the whole replacement
-    /// value, sorted and without duplicates.
-    pub(super) fn candidates(&self, names: Vec<String>) -> Vec<String> {
+    /// The offerable names that complete the input, as indices into `names`.
+    /// The typed directory is not copied into each one; `candidate` makes the
+    /// replacement value of the one that is shown.
+    pub(super) fn matches(&self, names: &[String]) -> Vec<usize> {
         let prefix = self.prefix.as_str();
         names
-            .into_iter()
-            // The guest is untrusted: a name must be one plain path component,
-            // control characters could drive the terminal, and format
-            // characters could make it look like another name. U+FFFD marks
-            // bytes that were not UTF-8: no directory has the decoded name.
-            .filter(|name| {
-                !matches!(name.as_str(), "" | "." | "..")
-                    && !name.contains('/')
-                    && !name.contains(char::REPLACEMENT_CHARACTER)
-                    && !name.chars().any(is_unsafe_to_show)
-            })
+            .iter()
+            .enumerate()
             // Follow the shell convention: hidden directories need a leading dot.
-            .filter(|name| {
+            .filter(|(_, name)| {
                 name.starts_with(prefix) && (prefix.starts_with('.') || !name.starts_with('.'))
             })
-            .map(|name| format!("{}{name}/", self.typed_directory))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
+            .map(|(index, _)| index)
             .collect()
+    }
+
+    /// The whole replacement value for a listed name.
+    pub(super) fn candidate(&self, name: &str) -> String {
+        format!("{}{name}/", self.typed_directory)
     }
 }
 
@@ -211,9 +226,13 @@ enum Blocked {
 /// already listed, without asking the guest again; Tab and the arrows show
 /// one in the input without closing the menu.
 pub(super) struct Menu {
-    directory: PathBuf,
+    /// The input as a query of the listed directory: the typed directory
+    /// every candidate starts with is held here once.
+    query: Query,
+    /// The offerable names the guest listed.
     names: Vec<String>,
-    pub(super) candidates: Vec<String>,
+    /// The names that complete the input, as indices into `names`.
+    pub(super) matches: Vec<usize>,
     pub(super) selected: Option<usize>,
     /// The first row shown.
     offset: usize,
@@ -222,6 +241,11 @@ pub(super) struct Menu {
 }
 
 impl Menu {
+    /// The whole replacement value of the `index`-th match.
+    pub(super) fn candidate(&self, index: usize) -> String {
+        self.query.candidate(&self.names[self.matches[index]])
+    }
+
     fn select(&mut self, index: usize) {
         self.selected = Some(index);
         if index < self.offset {
@@ -322,23 +346,20 @@ impl Completer {
         if let Some((_, query)) = &mut self.connecting {
             *query = None;
         }
-        let narrowed = match (&self.menu, plan(&self.guest_home, input)) {
-            (Some(menu), Plan::List(query)) if query.directory == menu.directory => {
-                Some(query.candidates(menu.names.clone()))
+        let narrowed = match (&mut self.menu, plan(&self.guest_home, input)) {
+            (Some(menu), Plan::List(query)) if query.directory == menu.query.directory => {
+                menu.matches = query.matches(&menu.names);
+                menu.query = query;
+                menu.selected = None;
+                menu.offset = 0;
+                menu.typed = input.to_owned();
+                true
             }
-            _ => None,
+            _ => false,
         };
-        match narrowed {
-            Some(candidates) => {
-                if let Some(menu) = &mut self.menu {
-                    menu.candidates = candidates;
-                    menu.selected = None;
-                    menu.offset = 0;
-                    menu.typed = input.to_owned();
-                }
-            }
-            // Another directory: its names were never listed.
-            None => self.menu = None,
+        // Another directory: its names were never listed.
+        if !narrowed {
+            self.menu = None;
         }
     }
 
@@ -380,7 +401,7 @@ impl Completer {
         let Some(menu) = &mut self.menu else {
             return false;
         };
-        let count = menu.candidates.len();
+        let count = menu.matches.len();
         if count == 0 {
             return false;
         }
@@ -391,7 +412,7 @@ impl Completer {
             (Some(index), false) => (index + count - 1) % count,
         };
         menu.select(index);
-        input.clone_from(&menu.candidates[index]);
+        *input = menu.candidate(index);
         self.added_slash = true;
         self.notice = None;
         true
@@ -600,27 +621,30 @@ impl Completer {
     /// One match is taken outright; several fill in what they share and
     /// open the menu with nothing chosen yet.
     fn listed(&mut self, input: &mut String, query: Query, names: Vec<String>) -> bool {
-        let mut candidates = query.candidates(names.clone());
-        match candidates.len() {
-            0 => {
+        let names = offerable(names);
+        let matches = query.matches(&names);
+        match matches[..] {
+            [] => {
                 self.notice = Some("No matching directories.".into());
                 false
             }
-            1 => {
-                self.insert(input, candidates.remove(0));
+            [only] => {
+                self.insert(input, query.candidate(&names[only]));
                 true
             }
             _ => {
-                let common = common_prefix(&candidates);
+                let matched: Vec<&str> =
+                    matches.iter().map(|&index| names[index].as_str()).collect();
+                let common = query.typed_directory.clone() + common_prefix(&matched);
                 let changed = common.len() > input.len();
                 if changed {
-                    *input = common.to_owned();
+                    *input = common;
                     self.edited(input);
                 }
                 self.menu = Some(Menu {
-                    directory: query.directory,
+                    query,
                     names,
-                    candidates,
+                    matches,
                     selected: None,
                     offset: 0,
                     typed: input.clone(),
@@ -634,19 +658,18 @@ impl Completer {
     pub(super) fn menu_lines(&self) -> Option<Vec<Line<'_>>> {
         let menu = self.menu.as_ref()?;
         let dim = Style::new().add_modifier(Modifier::DIM);
-        if menu.candidates.is_empty() {
+        if menu.matches.is_empty() {
             return Some(vec![Line::styled("  (no matches)", dim)]);
         }
         let mut lines: Vec<Line<'_>> = menu
-            .candidates
+            .matches
             .iter()
             .enumerate()
             .skip(menu.offset)
             .take(MENU_ROWS)
-            .map(|(index, candidate)| {
+            .map(|(index, &listed)| {
                 // Like a shell, list the last component; the input shows the rest.
-                let name = candidate.trim_end_matches('/');
-                let name = &candidate[name.rfind('/').map_or(0, |slash| slash + 1)..];
+                let name = format!("{}/", menu.names[listed]);
                 if menu.selected == Some(index) {
                     Line::styled(
                         format!("▸ {name}"),
@@ -657,12 +680,12 @@ impl Completer {
                 }
             })
             .collect();
-        if menu.candidates.len() > MENU_ROWS {
+        if menu.matches.len() > MENU_ROWS {
             let position = menu
                 .selected
                 .map_or_else(|| "-".into(), |index| (index + 1).to_string());
             lines.push(Line::styled(
-                format!("  {position}/{}", menu.candidates.len()),
+                format!("  {position}/{}", menu.matches.len()),
                 dim,
             ));
         }
@@ -718,9 +741,9 @@ impl Completer {
     }
 }
 
-/// The longest prefix all candidates share, on a character boundary.
-fn common_prefix(candidates: &[String]) -> &str {
-    let Some((first, rest)) = candidates.split_first() else {
+/// The longest prefix all names share, on a character boundary.
+fn common_prefix<'a>(names: &[&'a str]) -> &'a str {
+    let Some((&first, rest)) = names.split_first() else {
         return "";
     };
     let mut end = first.len();

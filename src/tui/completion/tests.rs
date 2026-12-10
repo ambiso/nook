@@ -176,13 +176,15 @@ fn ctrl(prompt: &mut DirectoryPrompt, character: char) -> Outcome {
     ))
 }
 
-fn candidates(prompt: &DirectoryPrompt) -> Vec<&str> {
+fn candidates(prompt: &DirectoryPrompt) -> Vec<String> {
     prompt
         .completion
         .menu
         .as_ref()
         .map_or_else(Vec::new, |menu| {
-            menu.candidates.iter().map(String::as_str).collect()
+            (0..menu.matches.len())
+                .map(|index| menu.candidate(index))
+                .collect()
         })
 }
 
@@ -384,11 +386,10 @@ fn typing_narrows_the_menu_from_the_listing_without_asking_again() {
 
 /// The text a menu holds for its candidates.
 fn held(menu: &Menu) -> usize {
-    menu.names
-        .iter()
-        .chain(&menu.candidates)
-        .map(String::len)
-        .sum::<usize>()
+    menu.names.iter().map(String::len).sum::<usize>()
+        + menu.matches.len() * size_of::<usize>()
+        + menu.query.typed_directory.len()
+        + menu.query.prefix.len()
         + menu.typed.len()
 }
 
@@ -819,20 +820,11 @@ fn a_failed_completion_explains_why_and_the_prompt_stays_usable() {
 
 #[test]
 fn common_prefixes_stop_at_the_first_difference() {
-    let owned = |items: &[&str]| {
-        items
-            .iter()
-            .map(|item| item.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        common_prefix(&owned(&["/etc/nix/", "/etc/nixos/"])),
-        "/etc/nix"
-    );
-    assert_eq!(common_prefix(&owned(&["/a/", "/b/"])), "/");
-    assert_eq!(common_prefix(&owned(&["/ä/", "/äb/"])), "/ä");
-    assert_eq!(common_prefix(&owned(&["/äx/", "/äy/"])), "/ä");
-    assert_eq!(common_prefix(&owned(&["/é/", "/è/"])), "/");
+    assert_eq!(common_prefix(&["nix", "nixos"]), "nix");
+    assert_eq!(common_prefix(&["a", "b"]), "");
+    assert_eq!(common_prefix(&["ä", "äb"]), "ä");
+    assert_eq!(common_prefix(&["äx", "äy"]), "ä");
+    assert_eq!(common_prefix(&["é", "è"]), "");
     assert_eq!(common_prefix(&[]), "");
 }
 
@@ -894,7 +886,12 @@ fn completions_list_the_guest_directory_and_trust_none_of_its_names() {
         Plan::Candidates(candidates) => candidates,
         Plan::List(query) => {
             asked.borrow_mut().push(query.directory.clone());
-            query.candidates(names())
+            let names = offerable(names());
+            query
+                .matches(&names)
+                .into_iter()
+                .map(|index| query.candidate(&names[index]))
+                .collect()
         }
     };
 
