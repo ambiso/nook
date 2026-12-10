@@ -39,7 +39,10 @@
 //! [`connect`]).
 
 use crate::entry_directory::valid_guest_path;
-use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
+use rustix::{
+    fs::{FileType, Mode, OFlags, ResolveFlags, fstat, openat2},
+    net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with},
+};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
@@ -47,6 +50,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 /// The completion socket's directory, inside the instance's host runtime
@@ -414,12 +418,51 @@ fn printable(text: &[u8]) -> String {
     }
 }
 
+/// How long the selector keeps trying to connect to an instance: long
+/// enough for one it has just started to boot and listen.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait between two attempts.
+const CONNECT_RETRY: Duration = Duration::from_millis(100);
+
 /// Connect to the completion socket in `runtime`, an instance's host runtime
-/// directory. The guest owns [`HOST_DIRECTORY`] inside it and could replace
-/// the socket with a link to another host socket, such as the session bus:
-/// resolve it beneath `runtime` without following any link, insist on a
-/// socket, and connect through the opened file rather than its path.
-pub fn connect(runtime: &Path) -> io::Result<UnixStream> {
+/// directory, within `timeout`.
+///
+/// The guest owns [`HOST_DIRECTORY`] inside it and could replace the socket
+/// with a link to another host socket, such as the session bus: resolve it
+/// beneath `runtime` without following any link, insist on a socket, and
+/// connect through the opened file rather than its path.
+///
+/// The guest also decides when it accepts. Each attempt connects without
+/// blocking, so a guest whose queue is full (or that never accepts) cannot
+/// hold the caller past `timeout`. Until then, a socket that is not there
+/// yet, not listening yet, or busy is tried again: an instance that has just
+/// started may still be booting. Anything else fails at once.
+pub fn connect(runtime: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let error = match connect_once(runtime) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        let why = match error.kind() {
+            io::ErrorKind::NotFound => "its completion socket did not appear",
+            io::ErrorKind::ConnectionRefused => "nothing listened on its completion socket",
+            io::ErrorKind::WouldBlock => "the instance did not accept the connection",
+            _ => return Err(error),
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{why} within {timeout:?}"),
+            ));
+        }
+        thread::sleep(CONNECT_RETRY.min(deadline - now));
+    }
+}
+
+/// One attempt of [`connect`], never waiting for the guest.
+fn connect_once(runtime: &Path) -> io::Result<UnixStream> {
     let runtime = File::open(runtime)?;
     let socket = openat2(
         &runtime,
@@ -434,7 +477,21 @@ pub fn connect(runtime: &Path) -> io::Result<UnixStream> {
             "the completion socket is not a socket",
         ));
     }
-    UnixStream::connect(format!("/proc/self/fd/{}", socket.as_raw_fd()))
+    let stream = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    // A full queue fails with EAGAIN instead of waiting for room in it.
+    net::connect(
+        &stream,
+        &SocketAddrUnix::new(format!("/proc/self/fd/{}", socket.as_raw_fd()))?,
+    )?;
+    let stream = UnixStream::from(stream);
+    // Connected: the session's own threads may wait on it from now on.
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 /// What the fuzz targets in `fuzz/fuzz_targets/` check for any input. The
@@ -1089,7 +1146,7 @@ mod tests {
     fn the_host_connects_to_the_socket_in_the_runtime_directory() {
         let runtime = tempfile::tempdir().unwrap();
         let listener = listening(runtime.path());
-        let mut stream = connect(runtime.path()).unwrap();
+        let mut stream = connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
         stream.write_all(b"/\0").unwrap();
         let (mut accepted, _) = listener.accept().unwrap();
         let mut question = [0; 2];
@@ -1110,21 +1167,51 @@ mod tests {
             directory.join(SOCKET),
         )
         .unwrap();
-        assert!(connect(runtime.path()).is_err());
+        refused_at_once(runtime.path());
         // Nor a link in place of the directory.
         fs::remove_dir_all(&directory).unwrap();
         std::os::unix::fs::symlink(elsewhere.path().join(HOST_DIRECTORY), &directory).unwrap();
-        assert!(connect(runtime.path()).is_err());
+        refused_at_once(runtime.path());
         // Nor anything that is not a socket.
         fs::remove_file(&directory).unwrap();
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join(SOCKET), "").unwrap();
-        assert!(connect(runtime.path()).is_err());
-        // A missing socket is an error too.
+        refused_at_once(runtime.path());
+        // A socket that never appears is an error once the time is up.
         fs::remove_file(directory.join(SOCKET)).unwrap();
-        assert!(connect(runtime.path()).is_err());
+        let missing = connect(runtime.path(), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            missing.to_string(),
+            "its completion socket did not appear within 300ms"
+        );
         other.set_nonblocking(true).unwrap();
         assert!(other.accept().is_err(), "the link was followed");
+    }
+
+    /// What the guest put there is refused without waiting for anything.
+    fn refused_at_once(runtime: &Path) {
+        let started = Instant::now();
+        assert!(connect(runtime, CONNECT_TIMEOUT).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5), "it was retried");
+    }
+
+    #[test]
+    fn the_host_waits_for_a_socket_that_appears_later() {
+        // A freshly started instance may still be booting.
+        let runtime = tempfile::tempdir().unwrap();
+        let path = runtime.path().to_owned();
+        let late = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            let listener = listening(&path);
+            listener.accept().unwrap()
+        });
+        let mut stream = connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
+        stream.write_all(b"/\0").unwrap();
+        let (mut accepted, _) = late.join().unwrap();
+        let mut question = [0; 2];
+        accepted.read_exact(&mut question).unwrap();
+        assert_eq!(&question, b"/\0");
     }
 
     /// A socket the guest listens on with a backlog of 0 and never accepts
@@ -1149,12 +1236,19 @@ mod tests {
         let (done, finished) = mpsc::channel();
         let path = runtime.path().to_owned();
         thread::spawn(move || {
-            let _ = done.send(connect(&path).map(|_| ()).map_err(|error| error.kind()));
+            let _ = done.send(
+                connect(&path, Duration::from_secs(1))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+            );
         });
         let outcome = finished
             .recv_timeout(Duration::from_secs(10))
             .expect("connecting still waits for the guest to accept");
-        assert!(outcome.is_err());
+        assert_eq!(
+            outcome,
+            Err("the instance did not accept the connection within 1s".into())
+        );
     }
 
     /// Property tests: random questions, cancellations, splits and ends of

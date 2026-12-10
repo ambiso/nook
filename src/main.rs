@@ -671,7 +671,9 @@ pub(crate) fn connect_completion(
     let runtime = profile
         .runtime(instance)
         .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
-    let stream = nook::directory_completion::connect(&runtime).map_err(failed)?;
+    let stream =
+        nook::directory_completion::connect(&runtime, nook::directory_completion::CONNECT_TIMEOUT)
+            .map_err(failed)?;
     completion_session::SocketSession::start(stream).map_err(failed)
 }
 
