@@ -48,7 +48,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -437,7 +437,7 @@ const CONNECT_RETRY: Duration = Duration::from_millis(100);
 /// hold the caller past `timeout`. Until then, a socket that is not there
 /// yet, not listening yet, or busy is tried again: an instance that has just
 /// started may still be booting. Anything else fails at once.
-pub fn connect(runtime: &Path, timeout: Duration) -> io::Result<UnixStream> {
+pub fn connect(runtime: &Path, timeout: Duration, _wanted: &Weak<()>) -> io::Result<UnixStream> {
     let deadline = Instant::now() + timeout;
     loop {
         let error = match connect_once(runtime) {
@@ -1146,7 +1146,7 @@ mod tests {
     fn the_host_connects_to_the_socket_in_the_runtime_directory() {
         let runtime = tempfile::tempdir().unwrap();
         let listener = listening(runtime.path());
-        let mut stream = connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
+        let mut stream = wanted_connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
         stream.write_all(b"/\0").unwrap();
         let (mut accepted, _) = listener.accept().unwrap();
         let mut question = [0; 2];
@@ -1179,7 +1179,7 @@ mod tests {
         refused_at_once(runtime.path());
         // A socket that never appears is an error once the time is up.
         fs::remove_file(directory.join(SOCKET)).unwrap();
-        let missing = connect(runtime.path(), Duration::from_millis(300)).unwrap_err();
+        let missing = wanted_connect(runtime.path(), Duration::from_millis(300)).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::TimedOut);
         assert_eq!(
             missing.to_string(),
@@ -1189,10 +1189,54 @@ mod tests {
         assert!(other.accept().is_err(), "the link was followed");
     }
 
+    /// [`connect`] for a caller that waits for it all along.
+    fn wanted_connect(runtime: &Path, timeout: Duration) -> io::Result<UnixStream> {
+        let wanted = Arc::new(());
+        connect(runtime, timeout, &Arc::downgrade(&wanted))
+    }
+
+    #[test]
+    fn the_host_stops_trying_once_nobody_waits_for_the_connection() {
+        // The socket never appears, and the selector closes the prompt.
+        let runtime = tempfile::tempdir().unwrap();
+        let wanted = Arc::new(());
+        let weak = Arc::downgrade(&wanted);
+        let (done, finished) = mpsc::channel();
+        let path = runtime.path().to_owned();
+        thread::spawn(move || {
+            let _ = done.send(
+                connect(&path, CONNECT_TIMEOUT, &weak)
+                    .map(|_| ())
+                    .map_err(|error| (error.kind(), error.to_string())),
+            );
+        });
+        thread::sleep(Duration::from_millis(300));
+        drop(wanted);
+        let outcome = finished
+            .recv_timeout(Duration::from_secs(2))
+            .expect("connecting goes on though nobody waits for it");
+        assert_eq!(
+            outcome,
+            Err((
+                io::ErrorKind::Interrupted,
+                "nobody waits for the connection any more".into()
+            ))
+        );
+        // Nor does it start when nobody waited in the first place.
+        let started = Instant::now();
+        assert_eq!(
+            connect(runtime.path(), CONNECT_TIMEOUT, &Weak::new())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
     /// What the guest put there is refused without waiting for anything.
     fn refused_at_once(runtime: &Path) {
         let started = Instant::now();
-        assert!(connect(runtime, CONNECT_TIMEOUT).is_err());
+        assert!(wanted_connect(runtime, CONNECT_TIMEOUT).is_err());
         assert!(started.elapsed() < Duration::from_secs(5), "it was retried");
     }
 
@@ -1206,7 +1250,7 @@ mod tests {
             let listener = listening(&path);
             listener.accept().unwrap()
         });
-        let mut stream = connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
+        let mut stream = wanted_connect(runtime.path(), CONNECT_TIMEOUT).unwrap();
         stream.write_all(b"/\0").unwrap();
         let (mut accepted, _) = late.join().unwrap();
         let mut question = [0; 2];
@@ -1237,7 +1281,7 @@ mod tests {
         let path = runtime.path().to_owned();
         thread::spawn(move || {
             let _ = done.send(
-                connect(&path, Duration::from_secs(1))
+                wanted_connect(&path, Duration::from_secs(1))
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
             );

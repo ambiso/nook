@@ -15,7 +15,7 @@ use ratatui::{
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -67,21 +67,31 @@ pub(super) type Control = Box<dyn Fn(Lifecycle) -> mpsc::Receiver<BroughtUp>>;
 
 /// Completion inside `choice`'s guest, through its completion bridge. Each
 /// connection is made on a thread of its own, which gives up after the
-/// connect timeout (`directory_completion::CONNECT_TIMEOUT`).
+/// connect timeout (`directory_completion::CONNECT_TIMEOUT`), or as soon as
+/// the prompt no longer waits for it.
 pub(super) fn guest_completion(profile: &crate::Profile, choice: &crate::Choice) -> Connect {
     let (profile, instance) = (profile.clone(), choice.instance.clone());
     Box::new(move || {
         let (sender, receiver) = mpsc::channel();
         let (profile, instance) = (profile.clone(), instance.clone());
+        // The prompt holds this while it waits for the connection; the thread
+        // only gets a `Weak` to it, so dropping the prompt (Esc) stops it.
+        let wanted = Arc::new(());
+        let weak = Arc::downgrade(&wanted);
         std::thread::spawn(move || {
-            let _ = sender.send(crate::connect_completion(&profile, &instance));
+            let _ = sender.send(crate::connect_completion(&profile, &instance, &weak));
         });
-        Box::new(move || match receiver.try_recv() {
-            Ok(connected) => Some(connected.map(|session| Box::new(session) as Box<dyn Session>)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(Unavailable::Failed(
-                "Completion failed: connecting stopped without saying why.".into(),
-            ))),
+        Box::new(move || {
+            let _wanted = &wanted;
+            match receiver.try_recv() {
+                Ok(connected) => {
+                    Some(connected.map(|session| Box::new(session) as Box<dyn Session>))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(Unavailable::Failed(
+                    "Completion failed: connecting stopped without saying why.".into(),
+                ))),
+            }
         })
     })
 }

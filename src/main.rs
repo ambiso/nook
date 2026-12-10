@@ -659,9 +659,11 @@ fn completion_available(
 
 /// Connect to the completion bridge in `instance`'s guest. The error says why
 /// the guest cannot be asked and, for the first two kinds, what would fix it.
+/// It stops trying once nobody holds `wanted`'s `Arc`.
 pub(crate) fn connect_completion(
     profile: &Profile,
     instance: &str,
+    wanted: &std::sync::Weak<()>,
 ) -> std::result::Result<completion_session::SocketSession, tui::completion::Unavailable> {
     use tui::completion::Unavailable;
     let flag = nook::directory_completion::PROFILE_FLAG;
@@ -687,9 +689,12 @@ pub(crate) fn connect_completion(
     let runtime = profile
         .runtime(instance)
         .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
-    let stream =
-        nook::directory_completion::connect(&runtime, nook::directory_completion::CONNECT_TIMEOUT)
-            .map_err(failed)?;
+    let stream = nook::directory_completion::connect(
+        &runtime,
+        nook::directory_completion::CONNECT_TIMEOUT,
+        wanted,
+    )
+    .map_err(failed)?;
     completion_session::SocketSession::start(stream).map_err(failed)
 }
 
