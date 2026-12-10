@@ -122,7 +122,7 @@ impl Session for SocketSession {
         // from 0.
         let number = self
             .asked
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |asked| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |asked| {
                 asked.checked_add(1)
             })
             .ok()
