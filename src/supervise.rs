@@ -309,6 +309,7 @@ fn restart_required(instance: &str, reason: impl std::fmt::Display) -> Result<i3
 #[cfg(test)]
 mod reload_tests {
     use super::{MountSource, Profile, reload_restart_reason, supervisor_identity};
+    use crate::directory_completion;
     use std::{fs, path::Path};
 
     fn write_profile(root: &Path) -> Profile {
@@ -341,6 +342,7 @@ mod reload_tests {
                 "portals\t0\n",
                 "inheritAppearance\t0\n",
                 "extraSystemCalls\tperf_event_open\n",
+                "directoryCompletion\t1\n",
                 "supervisorContract\t1\n",
                 "supervisorExecutable\t/nix/store/test-nook/bin/.nook-root-wrapped\n",
             ),
@@ -441,6 +443,29 @@ mod reload_tests {
 
         requested.values.remove("activation");
         assert!(reload_restart_reason(&changed, &requested).is_err());
+    }
+
+    /// The completion share is mounted only at start, so turning completion
+    /// on or off needs a restart. A profile without the flag has it off.
+    #[test]
+    fn turning_directory_completion_on_or_off_needs_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut on = write_profile(root.path());
+        on.values
+            .insert("activation".into(), "/nix/store/activation".into());
+        on.values
+            .insert("system".into(), "/nix/store/system".into());
+        let mut off = on.clone();
+        off.values
+            .insert(directory_completion::PROFILE_FLAG.into(), "0".into());
+        let mut absent = on.clone();
+        absent.values.remove(directory_completion::PROFILE_FLAG);
+
+        for (running, requested) in [(&off, &on), (&on, &off), (&absent, &on)] {
+            assert!(reload_restart_reason(running, requested).unwrap().is_some());
+        }
+        assert!(reload_restart_reason(&absent, &off).unwrap().is_none());
+        assert!(reload_restart_reason(&off, &absent).unwrap().is_none());
     }
 }
 
