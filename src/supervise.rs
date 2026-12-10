@@ -268,6 +268,17 @@ fn supervisor_identity(profile: &Profile) -> Result<String> {
     ] {
         append(&mut supervisor_identity, key, profile.get(key)?);
     }
+    // The completion share is mounted only at start. A profile from before
+    // the option has it off.
+    append(
+        &mut supervisor_identity,
+        directory_completion::PROFILE_FLAG,
+        if profile.flag(directory_completion::PROFILE_FLAG) {
+            "1"
+        } else {
+            "0"
+        },
+    );
     append(
         &mut supervisor_identity,
         "resourceLimits",
