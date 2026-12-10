@@ -460,6 +460,48 @@ mod tests {
         assert!(text(&prompt).contains("turned off"));
     }
 
+    fn key_line(prompt: &DirectoryPrompt) -> String {
+        prompt.lines().last().unwrap().to_string()
+    }
+
+    #[test]
+    fn the_key_line_offers_tab_only_for_what_it_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut profile = profile(directory.path());
+        let choice = prompt(None, "").choice;
+        // Without the option, Tab completes nothing: the keys are as before.
+        let off = DirectoryPrompt::open(&profile, &choice, turned_off(), no_control()).unwrap();
+        assert_eq!(key_line(&off), "Enter: save   Esc: cancel   Ctrl+U: clear");
+        profile
+            .values
+            .insert(nook::directory_completion::PROFILE_FLAG.into(), "1".into());
+        let on = DirectoryPrompt::open(&profile, &choice, turned_off(), no_control()).unwrap();
+        assert_eq!(
+            key_line(&on),
+            "Tab: complete   Enter: save   Esc: cancel   Ctrl+U: clear"
+        );
+        // A pending host-path rewrite is what Tab takes, with the option or
+        // without it.
+        let host_home = profile.persistent_home(&choice.instance).unwrap().unwrap();
+        fs::create_dir_all(host_home.join("nixos")).unwrap();
+        let pasted = format!("{}/nixos", host_home.display());
+        let mut without = profile.clone();
+        without
+            .values
+            .remove(nook::directory_completion::PROFILE_FLAG);
+        for profile in [&without, &profile] {
+            let mut rewrite =
+                DirectoryPrompt::open(profile, &choice, turned_off(), no_control()).unwrap();
+            rewrite.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            type_text(&mut rewrite, &pasted);
+            assert_eq!(rewrite.hint().as_deref(), Some("As a guest path: ~/nixos"));
+            assert_eq!(
+                key_line(&rewrite),
+                "Tab: use guest path   Enter: save   Esc: cancel   Ctrl+U: clear"
+            );
+        }
+    }
+
     #[test]
     fn the_host_rewrite_is_worked_out_when_the_input_changes_not_per_frame() {
         let directory = tempfile::tempdir().unwrap();
