@@ -34,6 +34,8 @@ rustPlatform.buildRustPackage {
       ./LICENSE
       ./deny.toml
       ./src
+      # The fuzz seeds are regression tests in `cargo test`.
+      ./fuzz/seeds
       ./tests/completions.py
     ];
   };

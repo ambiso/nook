@@ -13,7 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-nook = { path = ".." }
+nook = { path = "..", features = ["fuzz-checks"] }
 
 [workspace]
 members = ["."]

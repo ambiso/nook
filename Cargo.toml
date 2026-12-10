@@ -31,3 +31,8 @@ xterm-query = "0.6"
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+[features]
+# The fuzz targets' checks (directory_completion::fuzz_checks) for fuzz/; the
+# tests run them on the seeds without it.
+fuzz-checks = []

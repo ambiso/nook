@@ -437,6 +437,165 @@ pub fn connect(runtime: &Path) -> io::Result<UnixStream> {
     UnixStream::connect(format!("/proc/self/fd/{}", socket.as_raw_fd()))
 }
 
+/// What the fuzz targets in `fuzz/fuzz_targets/` check for any input. The
+/// tests also run every seed in `fuzz/seeds/` through them, so a seed, or a
+/// failing input added there, is a regression test in every build. Built
+/// only for tests and with the `fuzz-checks` feature, which `fuzz/` enables.
+#[cfg(any(test, feature = "fuzz-checks"))]
+pub mod fuzz_checks {
+    use super::{
+        MALFORMED, MAX_FIELD, MAX_REASON, Record, TRIMMED, encode_question, encode_record,
+        is_unsafe_to_show,
+    };
+    use std::{
+        io::{self, Write},
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    /// The host reading whatever a hostile guest sends: no panic, no hang,
+    /// every record within the protocol's bounds, and nothing accepted that
+    /// the protocol does not allow.
+    pub fn read_record(data: &[u8]) {
+        let mut input = data;
+        loop {
+            let before = input;
+            let read = super::read_record(&mut input);
+            let consumed = &before[..before.len() - input.len()];
+            let record = match read {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    assert!(input.is_empty(), "ended before the end of the input");
+                    return;
+                }
+                Err(reason) => {
+                    assert_eq!(reason, MALFORMED);
+                    return;
+                }
+            };
+            assert!(!consumed.is_empty(), "a record from no bytes");
+            let sent = match &record {
+                Record::Listing(Ok(names)) => {
+                    for name in names {
+                        assert!(!name.is_empty() && !name.contains('\0'), "{name:?}");
+                    }
+                    record.clone()
+                }
+                Record::Listing(Err(message)) => {
+                    let shown = message.as_str();
+                    let most = MAX_REASON + TRIMMED.chars().count();
+                    assert!(shown.chars().count() <= most, "{message:?}");
+                    assert!(!shown.chars().any(is_unsafe_to_show), "{message:?}");
+                    Record::Listing(Err(shown.to_owned()))
+                }
+                Record::Cancelled => record.clone(),
+            };
+            // Canonical form: when nothing was lost in decoding (valid UTF-8,
+            // nothing unsafe to show, a message short enough to show whole),
+            // the record encodes back to exactly the bytes it was read from.
+            // A record accepted with more or other bytes than the protocol
+            // allows fails here.
+            let lossless = std::str::from_utf8(consumed).is_ok_and(|text| {
+                !text.chars().any(|c| c != '\0' && is_unsafe_to_show(c))
+                    && text
+                        .split('\0')
+                        .all(|field| field.chars().count() <= MAX_REASON)
+            });
+            if lossless {
+                assert_eq!(
+                    encode_record(&sent),
+                    consumed,
+                    "accepted {:?} as {record:?}",
+                    String::from_utf8_lossy(consumed)
+                );
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Whether the guest accepts `question` (without its NUL).
+    fn accepted(question: &[u8]) -> bool {
+        question.len() <= MAX_FIELD
+            && std::str::from_utf8(question)
+                .is_ok_and(|path| encode_question(Path::new(path)).is_some())
+    }
+
+    /// The guest serving whatever questions arrive, then end of file: its
+    /// output is whole records only, one per question at most, in order,
+    /// each answering its own question.
+    pub fn serve(data: &[u8]) {
+        let output = Shared::default();
+        // Each listing echoes its question, so a record answering the wrong
+        // one shows.
+        super::serve(data, output.clone(), io::sink(), |path: &Path| {
+            Ok(vec![path.to_str().unwrap().to_owned()])
+        });
+        // `serve` has returned: nothing may be written from now on.
+        let written = output.0.lock().unwrap().clone();
+
+        // The complete questions, and where each ends in the input.
+        let mut questions = Vec::new();
+        let mut start = 0;
+        for (end, _) in data.iter().enumerate().filter(|(_, byte)| **byte == 0) {
+            questions.push((&data[start..end], end + 1));
+            start = end + 1;
+        }
+
+        let mut input = &written[..];
+        let mut count = 0;
+        while let Some(record) =
+            super::read_record(&mut input).expect("the guest wrote a malformed record")
+        {
+            let Some(&(question, end)) = questions.get(count) else {
+                panic!("more records than questions: {record:?}");
+            };
+            // A later byte cancels a question still being listed.
+            let followed = end < data.len();
+            match &record {
+                Record::Listing(Ok(names)) => {
+                    assert!(accepted(question), "listed {question:?}");
+                    assert_eq!(names, &[String::from_utf8(question.to_vec()).unwrap()]);
+                }
+                Record::Listing(Err(message)) => {
+                    assert!(!accepted(question), "rejected {question:?}");
+                    assert_eq!(message, "invalid question");
+                }
+                Record::Cancelled => {
+                    assert!(accepted(question) && followed, "cancelled {question:?}");
+                }
+            }
+            count += 1;
+        }
+        // Every question has its record, except perhaps the last one if
+        // nothing followed it: its listing may still have been running at
+        // end of file.
+        let unsettled = questions
+            .last()
+            .is_some_and(|&(question, end)| end == data.len() && accepted(question));
+        assert!(
+            count + usize::from(unsettled) >= questions.len(),
+            "{count} records for {} questions",
+            questions.len()
+        );
+        assert_eq!(
+            *output.0.lock().unwrap(),
+            written,
+            "written after end of file"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,6 +947,30 @@ mod tests {
         for code in 0..200 {
             let reason = io::Error::from_raw_os_error(code).to_string();
             assert!(reason.chars().count() <= MAX_REASON / 2, "{reason}");
+        }
+    }
+
+    #[test]
+    fn every_fuzz_seed_passes_its_target_checks() {
+        let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds");
+        type Check = fn(&[u8]);
+        let targets: [(&str, Check); 2] = [
+            ("read_record", fuzz_checks::read_record),
+            ("serve", fuzz_checks::serve),
+        ];
+        for (target, check) in targets {
+            let directory = seeds.join(target);
+            let mut paths: Vec<_> = fs::read_dir(&directory)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            paths.sort();
+            assert!(!paths.is_empty(), "no seeds for {target}");
+            for path in paths {
+                // Shown with the failure, naming the seed.
+                println!("{target}: {}", path.display());
+                check(&fs::read(&path).unwrap());
+            }
         }
     }
 
