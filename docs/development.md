@@ -73,7 +73,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo deny --locked check licenses
 cargo build --locked
 python3 tests/tui-smoke.py target/debug/nk
-python3 tests/delete-mount-smoke.py target/debug/nk
+python3 tests/delete-mount-smoke.py target/debug/nook-root
 python3 tests/entry-identity-smoke.py target/debug/nook-root
 python3 tests/dconf-smoke.py
 ```
@@ -85,7 +85,10 @@ The PTY smoke test uses a temporary profile catalog and a fake `systemctl`; it
 checks the real selector without starting services or invoking a root helper.
 The deletion tests use disposable directories. They check confirmation and
 cancellation, refusal of active instances, symlink and replacement guards, and
-a same-filesystem bind mount inside a temporary user/mount namespace.
+a same-filesystem bind mount. The bind-mount check runs the privileged
+`nook-root delete` as root of a temporary user/mount namespace whose fake
+owner is your first subordinate UID, so it needs `newuidmap` and entries for
+you in `/etc/subuid` and `/etc/subgid`.
 
 `deny.toml` checks the locked Rust dependency graph, including build and test
 dependencies, against a license allowlist. An unlisted or missing license fails

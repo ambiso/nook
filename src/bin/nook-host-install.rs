@@ -640,10 +640,10 @@ fn install(username: &str, catalog_path: &Path, root: &Path) -> Result<()> {
     if account.uid.is_root() || account.gid.as_raw() == 0 {
         return Err("Nook owner must be a non-root account".into());
     }
-    if let Some(caller) = env::var_os("PKEXEC_UID") {
-        if caller.to_string_lossy().parse::<u32>()? != account.uid.as_raw() {
-            return Err("authenticated caller does not own these profiles".into());
-        }
+    if let Some(caller) = env::var_os("PKEXEC_UID")
+        && caller.to_string_lossy().parse::<u32>()? != account.uid.as_raw()
+    {
+        return Err("authenticated caller does not own these profiles".into());
     }
     let owner = owner_key(username);
     let unit_dir = under(root, "/etc/systemd/system");
@@ -664,6 +664,8 @@ fn install(username: &str, catalog_path: &Path, root: &Path) -> Result<()> {
         .read(true)
         .write(true)
         .create(true)
+        // A lock file: its contents, if any, are left alone.
+        .truncate(false)
         .mode(0o600)
         .open(marker_dir.join(format!("{owner}.lock")))?;
     lock.lock()?;
@@ -735,10 +737,10 @@ fn install(username: &str, catalog_path: &Path, root: &Path) -> Result<()> {
         if let Some(profile) = old.managed.get(name) {
             expected.push(profile);
         }
-        if old.reload_pending {
-            if let Some(profile) = old.previous_managed.get(name) {
-                expected.push(profile);
-            }
+        if old.reload_pending
+            && let Some(profile) = old.previous_managed.get(name)
+        {
+            expected.push(profile);
         }
         if expected.is_empty() {
             if !new_names.contains(name) {
