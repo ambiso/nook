@@ -448,11 +448,6 @@ let
       entry = pkgs.writeShellScript "sandbox-command-${name}" ''
         set -eu
 
-        # The helper names the instance's entry directory here. Read it before
-        # the guest's own environment loads, which must not decide it.
-        entry_directory=''${NOOK_ENTRY_DIRECTORY:-}
-        unset NOOK_ENTRY_DIRECTORY
-
         # Preserve only values explicitly forwarded by the trusted entry
         # helper. Static guest values load next, forwarded caller values
         # override them, and Nook's runtime invariants win last.
@@ -476,6 +471,17 @@ let
         export LOGNAME=${lib.escapeShellArg username}
         export XDG_RUNTIME_DIR=/run/user/$EUID
 
+        # The helper names the instance's entry directory. Enter it before
+        # the guest's own environment loads, which must not decide it, and
+        # keep it in no shell variable a guest value could replace. The
+        # helper starts every entry in the home, so a missing entry
+        # directory falls back instead of failing.
+        if [[ -n "''${NOOK_ENTRY_DIRECTORY:-}" ]]; then
+          if ! cd -- "$NOOK_ENTRY_DIRECTORY" 2>/dev/null; then
+            echo "nook: cannot enter $NOOK_ENTRY_DIRECTORY; starting in $HOME" >&2
+          fi
+        fi
+
         # Static guest session values: NixOS generates them (system and
         # folded Home Manager) in /etc/set-environment.
         . /etc/set-environment
@@ -496,16 +502,9 @@ let
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
 
-        # A guest module may export the name too; it never reaches commands.
+        # Neither the helper's value nor one a guest module exports reaches
+        # commands.
         unset NOOK_ENTRY_DIRECTORY
-        # The helper starts every entry in the home, so a missing entry
-        # directory falls back instead of failing.
-        if [[ -n "$entry_directory" ]]; then
-          if ! cd -- "$entry_directory" 2>/dev/null; then
-            echo "nook: cannot enter $entry_directory; starting in $HOME" >&2
-          fi
-        fi
-        unset entry_directory
         exec "$@"
       '';
 
