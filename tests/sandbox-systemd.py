@@ -429,6 +429,41 @@ try:
     machine.wait_until_succeeds(
         launcher("launch check -- bash -c " + shlex.quote(no_sessions)), timeout=30
     )
+    # The guest owns its completion directory, as it owns its home: what it
+    # leaves there never stops the next start. A directory it made
+    # unreadable stays, a link in place of its socket is removed (never what
+    # it points to), and a directory named like the socket only breaks the
+    # guest's own completion.
+    machine.succeed(as_owner("echo keep > /run/user/1000/keep-me"))
+    inside("""
+        cd /run/host/directory-completion
+        mkdir trap
+        touch trap/x
+        chmod 000 trap
+        rm socket
+        ln -s /run/user/1000/keep-me socket
+    """)
+    cli("stop check")
+    inside("systemctl --user is-active --quiet sandbox-directory-completion.socket")
+    session = completion_session(socket, ["/etc"])
+    assert session.startswith("0|") and "|nixos|" in session, session
+    machine.succeed(as_owner("grep -Fx keep /run/user/1000/keep-me"))
+    inside("""
+        cd /run/host/directory-completion
+        rm socket
+        mkdir socket
+    """)
+    cli("stop check")
+    inside("""
+        if systemctl --user is-active --quiet sandbox-directory-completion.socket; then
+            echo "the guest's socket listens in place of its directory" >&2
+            exit 1
+        fi
+        rmdir /run/host/directory-completion/socket
+        systemctl --user restart sandbox-directory-completion.socket
+    """)
+    session = completion_session(socket, ["/etc"])
+    assert session.startswith("0|") and "|nixos|" in session, session
     # Starting another instance must not reuse this one's machine identity.
     first_machine_id = inside("cat /etc/machine-id").strip()
     inside("""
