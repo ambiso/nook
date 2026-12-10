@@ -674,7 +674,8 @@ stops the selector asking them at once.
 What this means for a compromised guest: it learns which directories you
 complete, and it can word an error to mislead you, so read the prompt's notice
 as the guest's words. It cannot change what a key does; the prompt's key line
-always keeps its place. How the selector treats the guest's answers is in
+always keeps its place. It can write to the directory the host shares with it
+for the socket, in your runtime directory, as it can to its home. How the selector treats the guest's answers is in
 [architecture and configuration](docs/architecture.md).
 
 One match is filled in with its trailing `/`; typing `/` right after it steps

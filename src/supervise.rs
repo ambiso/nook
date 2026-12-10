@@ -1530,17 +1530,17 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     if profile.flag(directory_completion::PROFILE_FLAG) && !instance.starts_with("e-") {
         // The guest's completion socket unit listens in this directory, and
         // the selector connects from the host (`directory_completion::connect`,
-        // which never follows a link the guest puts here). Start empty, so no
-        // socket from an earlier run is left over.
+        // which never follows a link the guest puts here). The guest owns it,
+        // as it owns its home: anything it leaves here stays, and nothing
+        // here may stop the start. Only a socket from an earlier run must go,
+        // or the guest cannot listen again; removing a link removes the link
+        // itself. Whatever cannot be removed (a directory the guest put in
+        // the socket's place) only breaks the guest's own completion.
         let directory = user_runtime.join(directory_completion::HOST_DIRECTORY);
         as_user(profile, || {
-            match fs::remove_dir_all(&directory) {
-                Ok(()) => (),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error.into()),
-            }
             fs::create_dir_all(&directory)?;
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+            let _ = fs::remove_file(directory.join(directory_completion::SOCKET));
             Ok(())
         })?;
         mounts.push(Mount {

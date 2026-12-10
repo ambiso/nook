@@ -169,7 +169,8 @@ Entry-directory completion is off unless a sandbox sets `directoryCompletion`,
 and always off in ephemeral instances, by design: they have no saved entry
 directory, so the selector never completes in them. For the main and named
 instances, the helper creates `directory-completion/` in the instance's runtime
-directory (empty at every start) and bind-mounts it at
+directory, removes a socket left from an earlier run (or a link in its place),
+and bind-mounts it at
 `/run/host/directory-completion`, where a guest user socket unit listens with
 `Accept=yes`. Every instance boots the same guest system, so the unit is in
 ephemeral instances too; without the mount its `ConditionPathIsDirectory`
@@ -184,7 +185,11 @@ selector knows already), or `2` when the first byte of the next
 question cancelled a listing that had not finished. The bridge logs errors and
 cancellations to the guest journal.
 
-The guest is untrusted, and it owns the shared directory. The selector opens
+The guest is untrusted, and it owns the shared directory, as it owns its home:
+it can write there as the guest user or guest root, and what it leaves there
+stays. Nothing in it stops the instance from starting: the helper removes
+only a stale socket and ignores what it cannot remove, which breaks only the
+guest's own completion. The selector opens
 the socket with `openat2` beneath the runtime directory, refusing every
 symlink, checks that it is a socket, and connects through `/proc/self/fd`,
 so the guest cannot redirect it to another host socket. It accepts only the
@@ -211,8 +216,8 @@ marked `… (trimmed)`; an honest one, an I/O error's text, is far shorter. The
 prompt's key line has a row of its own that no other text reaches. A guest can
 still word its reason to mislead, by design: it shows as the guest's words in
 the prompt's notice, and no key does anything but what the prompt offers. No
-privileged helper is involved, and the mount exposes nothing of the host or of
-other instances.
+privileged helper is involved, and the mount exposes nothing else of the host
+or of other instances.
 
 ## Filesystem and process isolation
 
