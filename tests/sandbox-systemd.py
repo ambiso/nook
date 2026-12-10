@@ -346,9 +346,10 @@ try:
     machine.succeed(as_owner("test ! -e ~/.sandbox/check/instances/main/entry-directory"))
     for host in ["/etc", "/tmp"]:
         assert entered(host) == ("/home/alice", "/home/alice"), host
-    # A guest's own NOOK_ENTRY_DIRECTORY (the pinned sandbox exports /etc
-    # from a NixOS module) must not override where the helper starts an
-    # entry: not the home, not --cwd, not a translated host directory.
+    # A guest's own NOOK_ENTRY_DIRECTORY or entry_directory (the pinned
+    # sandbox exports both as /etc from a NixOS module) must not override
+    # where the helper starts an entry: not the home, not --cwd, not a
+    # translated host directory.
     def pinned(host, options=""):
         cd = "cd " + shlex.quote(host) + " && "
         return machine.succeed(
@@ -372,6 +373,11 @@ try:
     assert (
         cli('launch pinned -- bash -c \'echo "${NOOK_ENTRY_DIRECTORY-unset}"\'').strip()
         == "unset"
+    )
+    # The guest's entry_directory is its own and reaches the command as is.
+    assert (
+        cli('launch pinned -- bash -c \'echo "${entry_directory-unset}"\'').strip()
+        == "/etc"
     )
     cli("stop pinned")
     # Starting another instance must not reuse this one's machine identity.
