@@ -919,6 +919,41 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_list_leaves_the_directory_what_the_stats_do_not_show() {
+        let profiles = [Profile {
+            dir: Default::default(),
+            values: [("name".into(), "dev".into())].into(),
+            mounts: vec![],
+            host_environment: vec![],
+            session_rules: vec![],
+            system_rules: vec![],
+            pasta: vec![],
+        }];
+        let entries = [Choice {
+            profile: 0,
+            instance: "main".into(),
+            state: InstanceState::default(),
+        }];
+        let directories = [Some("~/infrastructure".to_owned())];
+        // Marker, "Sandbox", gap, status and the four stats take
+        // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
+        // however many more stats would fit in it.
+        for width in [65 + 2 + 16, 120, 300] {
+            let columns = Columns::fit(width, &profiles, &entries, &[], &directories);
+            assert_eq!(columns.stats_count, 4, "{width}");
+            let row = format!(
+                "  {:<7} {:<STATUS_WIDTH$}{}{}",
+                "dev",
+                "",
+                columns.stats("1", "2", "3", "4"),
+                columns.directory(directories[0].as_deref()).unwrap(),
+            );
+            assert_eq!(row.width(), 65 + 2 + 16, "{width}");
+            assert!(row.ends_with("  ~/infrastructure"), "{width}");
+        }
+    }
+
+    #[test]
     fn long_directories_lose_their_start_to_an_ellipsis() {
         for (directory, width, expected) in [
             ("~/infrastructure", 16, "~/infrastructure"),
