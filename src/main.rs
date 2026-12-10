@@ -641,16 +641,19 @@ fn completion_available(
              (programs.nook.sandboxes.{name}.directoryCompletion)."
         ))
     };
+    // The current profile decides first: turned off, the selector stops
+    // reading the guest at once, even from an instance that still listens,
+    // and starting or restarting it would not help.
+    if !configured {
+        return Err(turned_off());
+    }
     match running()? {
-        // Starting it would not help a sandbox that has it turned off.
-        None if configured => Err(Unavailable::Stopped),
-        None => Err(turned_off()),
+        None => Err(Unavailable::Stopped),
         Some(true) => Ok(()),
         // It runs: say why it cannot answer rather than offering to start it.
-        Some(false) if configured => Err(Unavailable::NeedsRestart(
+        Some(false) => Err(Unavailable::NeedsRestart(
             "The instance started before directory completion was turned on.".into(),
         )),
-        Some(false) => Err(turned_off()),
     }
 }
 

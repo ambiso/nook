@@ -1079,8 +1079,9 @@ let
             directory. A compromised guest can still word an error to mislead
             you; no key does more than the prompt's own key line says, and that
             line always keeps its place. The guest also learns when you press Tab
-            and which directories you ask about. Changing this setting changes
-            the guest system; running instances need a restart to pick it up.
+            and which directories you ask about. Turning it on changes the guest
+            system, so running instances need a restart; turning it off stops
+            the selector asking them at once.
           '';
         };
         nix = lib.mkOption {

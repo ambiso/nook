@@ -677,8 +677,8 @@ with `… (trimmed)`, and never follows a link the guest puts in place of the
 socket. A compromised guest can still word an error to mislead you: read the
 prompt's notice as the guest's words. No key does more than the prompt's own
 key line says, and that line always keeps its place. The guest also learns
-which directories you complete. Changing the option needs a restart of running
-instances.
+which directories you complete. Turning the option on needs a restart of
+running instances; turning it off stops the selector asking them at once.
 
 One match is filled in with its trailing `/`; typing `/` right after it steps
 over that slash, and the next Tab lists inside. Several matches fill in what
