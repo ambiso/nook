@@ -382,6 +382,47 @@ fn typing_narrows_the_menu_from_the_listing_without_asking_again() {
     assert_eq!(guest.borrow().requests.len(), 1);
 }
 
+/// The text a menu holds for its candidates.
+fn held(menu: &Menu) -> usize {
+    menu.names
+        .iter()
+        .chain(&menu.candidates)
+        .map(String::len)
+        .sum::<usize>()
+        + menu.typed.len()
+}
+
+#[test]
+fn the_menu_holds_the_typed_directory_once_not_per_candidate() {
+    // A long directory and a large listing, both within the wire limits.
+    let directory = "/d".repeat(1000) + "/";
+    let listed: Vec<String> = (0..2000).map(|index| format!("n{index:04}")).collect();
+    let listed_bytes: usize = listed.iter().map(String::len).sum();
+    let answer = listed.clone();
+    let (_, mut prompt) = listing_prompt(&directory, move |_: &Path| Ok(answer.clone()));
+    press(&mut prompt, KeyCode::Tab);
+    prompt.poll();
+    // Every name starts with `n`, which the input gains.
+    assert_eq!(prompt.input, format!("{directory}n"));
+    assert_eq!(candidates(&prompt).len(), 2000);
+    assert_eq!(candidates(&prompt)[0], format!("{directory}n0000/"));
+    // Listing, typing to narrow and browsing never copy the directory per
+    // candidate.
+    let bound = 4 * (directory.len() + listed_bytes);
+    let menu = prompt.completion.menu.as_ref().unwrap();
+    assert!(held(menu) < bound, "{} bytes after listing", held(menu));
+    for step in ["1", "9"] {
+        type_text(&mut prompt, step);
+        let menu = prompt.completion.menu.as_ref().unwrap();
+        assert!(held(menu) < bound, "{} bytes after {step}", held(menu));
+    }
+    assert_eq!(candidates(&prompt).len(), 100);
+    press(&mut prompt, KeyCode::Tab);
+    assert_eq!(prompt.input, format!("{directory}n1900/"));
+    let menu = prompt.completion.menu.as_ref().unwrap();
+    assert!(held(menu) < bound, "{} bytes after Tab", held(menu));
+}
+
 #[test]
 fn typing_after_a_shown_candidate_continues_from_it() {
     let (_, mut prompt) = listing_prompt("/", |_: &Path| names(&["etc", "home"]));
