@@ -652,8 +652,8 @@ but `--cwd` works for them too.
 
 The selector's prompt shows the resulting guest path, and the host path for one
 in a persistent home. A pasted host path into the backing home is offered as
-`~/…`; **Tab** takes it. Enter saves the value as typed, even an invalid one, and
-Esc leaves the saved value unchanged.
+a guest path, `~/…`; **Tab** uses it. Enter saves the value as typed, even an
+invalid one, and Esc leaves the saved value unchanged.
 
 When `nk cwd` changes a value, it prints where entries start now and the
 `nk cwd` command that restores the previous value. Instances started before an

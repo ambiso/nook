@@ -353,8 +353,8 @@ def main():
                             f"host:  {backing} ",
                             b"\x15" + f"{backing}/nixos".encode(),
                         ),
-                        # A pasted host path into the backing home: Tab takes ~/….
-                        ("Tab: ~/nixos", b"\t"),
+                        # A pasted host path into the backing home: Tab uses it as ~/….
+                        ("As a guest path: ~/nixos", b"\t"),
                         (f"guest: {Path.home()}/nixos ", b"\r"),
                         ("starts in ~/nixos", b"c"),
                         # Tab without a host path to rewrite changes nothing.

@@ -115,7 +115,7 @@ impl DirectoryPrompt {
     fn hint(&self) -> Option<String> {
         self.rewrite
             .as_ref()
-            .map(|rewrite| format!("Tab: {rewrite}"))
+            .map(|rewrite| format!("As a guest path: {rewrite}"))
     }
 
     fn status(&self) -> Option<Line<'_>> {
@@ -129,7 +129,7 @@ impl DirectoryPrompt {
 
     fn keys(&self) -> &'static str {
         if self.rewrite.is_some() {
-            "Tab: take it   Enter: save   Esc: cancel   Ctrl+U: clear"
+            "Tab: use guest path   Enter: save   Esc: cancel   Ctrl+U: clear"
         } else {
             "Enter: save   Esc: cancel   Ctrl+U: clear"
         }
@@ -299,8 +299,8 @@ mod tests {
         let host_home = directory.path().join("home");
         fs::create_dir_all(host_home.join("nixos")).unwrap();
         let mut prompt = prompt(Some(&host_home), &format!("{}/nixos", host_home.display()));
-        assert_eq!(prompt.hint().as_deref(), Some("Tab: ~/nixos"));
-        assert!(text(&prompt).contains("Tab: take it"));
+        assert_eq!(prompt.hint().as_deref(), Some("As a guest path: ~/nixos"));
+        assert!(text(&prompt).contains("Tab: use guest path"));
         press(&mut prompt, KeyCode::Tab);
         assert_eq!(prompt.input, "~/nixos");
         assert!(prompt.hint().is_none());
@@ -325,7 +325,7 @@ mod tests {
         // input changes again: drawing never touches the host file system.
         fs::remove_file(&alias).unwrap();
         for _ in 0..3 {
-            assert_eq!(prompt.hint().as_deref(), Some("Tab: ~/nixos"));
+            assert_eq!(prompt.hint().as_deref(), Some("As a guest path: ~/nixos"));
             let _ = prompt.lines();
         }
         type_text(&mut prompt, "/");
