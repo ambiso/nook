@@ -614,6 +614,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+ "unicode-width",
  "xterm-query",
 ]
 

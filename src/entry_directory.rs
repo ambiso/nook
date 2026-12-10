@@ -298,6 +298,20 @@ pub fn preview(guest_home: &Path, host_home: Option<&Path>, input: &str) -> Prev
     }
 }
 
+/// How the selector shows a saved value: the guest path it resolves to, with
+/// the guest home as `~`, so `~/x/`, `x`, `./x` and `/home/alice/x` all read
+/// `~/x`. An invalid value names no directory and is shown as typed.
+pub fn display(guest_home: &Path, value: &str) -> String {
+    let Ok(path) = resolve(guest_home, value) else {
+        return value.to_owned();
+    };
+    match path.strip_prefix(guest_home) {
+        Ok(relative) if relative.as_os_str().is_empty() => "~".into(),
+        Ok(relative) => format!("~/{}", relative.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 /// Recognize a pasted host path into this instance's backing home, including
 /// a symlink alias of it, and offer it as `~/…`.
 pub fn host_path_as_home_relative(host_home: Option<&Path>, input: &str) -> Option<String> {
@@ -409,6 +423,31 @@ mod tests {
             "~/a\nb",
         ] {
             assert!(resolve(home, value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn saved_values_display_as_guest_paths_with_the_home_as_tilde() {
+        let home = Path::new(HOME);
+        for (value, expected) in [
+            ("~", "~"),
+            ("~/", "~"),
+            (".", "~"),
+            ("/home/test", "~"),
+            ("/home/test/", "~"),
+            ("~/cv/", "~/cv"),
+            ("cv", "~/cv"),
+            ("./cv", "~/cv"),
+            ("/home/test/cv", "~/cv"),
+            ("~/a/./b//", "~/a/b"),
+            ("/home/tester", "/home/tester"),
+            ("/etc/./nixos/", "/etc/nixos"),
+            ("/", "/"),
+            // Invalid values name no directory and stay as typed.
+            ("~root", "~root"),
+            ("~/../x/", "~/../x/"),
+        ] {
+            assert_eq!(display(home, value), expected, "{value}");
         }
     }
 

@@ -1,6 +1,6 @@
 use crate::{
-    Choice, InstanceState, Profile, Result, choices, delete_instance, new_ephemeral_id, parse_name,
-    prepare_deletion, request_stop,
+    Choice, InstanceState, Profile, Result, choices, delete_instance, entry_directory,
+    new_ephemeral_id, parse_name, prepare_deletion, request_stop,
     storage::SavedInstance,
     tui_colors::ProfilePalette,
     usage::{Usage, UsageMonitor},
@@ -16,8 +16,10 @@ use std::{
     borrow::Cow,
     io::{self, IsTerminal},
     ops::Range,
+    path::Path,
     time::{Duration, Instant},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 struct NamePrompt {
     profile: usize,
@@ -50,16 +52,21 @@ fn status_span(state: InstanceState) -> Span<'static> {
 struct Columns {
     name: usize,
     stats_count: usize,
+    /// Cells for the entry directory, `None` while the column is hidden.
+    directory: Option<usize>,
 }
 
 impl Columns {
     const STAT_WIDTH: usize = 10;
+    const DIRECTORY_HEADER: &str = "Directory";
+    const DIRECTORY_GAP: &str = "  ";
 
     fn fit(
         width: usize,
         profiles: &[Profile],
         entries: &[Choice],
         visible: &[VisibleRow<'_>],
+        directories: &[Option<String>],
     ) -> Self {
         let name = entries
             .iter()
@@ -81,7 +88,37 @@ impl Columns {
         // Reserve two cells for the selection marker.
         let base_width = 2 + name + 1 + STATUS_WIDTH;
         let stats_count = width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH);
-        Self { name, stats_count }
+        let used = base_width + stats_count * (1 + Self::STAT_WIDTH) + Self::DIRECTORY_GAP.len();
+        Self {
+            name,
+            stats_count,
+            directory: Self::directory_width(width.saturating_sub(used), directories),
+        }
+    }
+
+    /// The directory column takes what the stats leave. It is shown only when
+    /// its header fits and so does every saved directory, or at least its last
+    /// component after `…/`: a shortened path still tells which directory it
+    /// is. A long last component hides the column rather than all of them
+    /// becoming an unreadable `…`.
+    fn directory_width(available: usize, directories: &[Option<String>]) -> Option<usize> {
+        let needed = directories.iter().flatten().map(|d| narrowest(d)).max()?;
+        (available >= needed.max(Self::DIRECTORY_HEADER.len())).then_some(available)
+    }
+
+    fn directory_header(&self) -> String {
+        self.directory.map_or_else(String::new, |_| {
+            format!("{}{}", Self::DIRECTORY_GAP, Self::DIRECTORY_HEADER)
+        })
+    }
+
+    fn directory(&self, directory: Option<&str>) -> Option<String> {
+        let width = self.directory?;
+        Some(format!(
+            "{}{}",
+            Self::DIRECTORY_GAP,
+            shorten_start(directory?, width)
+        ))
     }
 
     fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str) -> String {
@@ -134,6 +171,35 @@ fn format_uptime(uptime: Option<u64>) -> String {
     }
 }
 
+/// The fewest cells a directory can be shortened to while its last component
+/// stays readable: `…/name`, or the whole path when that is no wider.
+fn narrowest(directory: &str) -> usize {
+    let full = directory.width();
+    match directory.trim_end_matches('/').rsplit_once('/') {
+        Some((_, last)) if !last.is_empty() => full.min("…/".width() + last.width()),
+        _ => full,
+    }
+}
+
+/// Fit `text` into `width` cells, dropping its start for `…`: the end of a
+/// path names the directory.
+fn shorten_start(text: &str, width: usize) -> Cow<'_, str> {
+    if text.width() <= width {
+        return text.into();
+    }
+    let room = width.saturating_sub("…".width());
+    let mut used = 0;
+    let mut start = text.len();
+    for (index, character) in text.char_indices().rev() {
+        used += character.width().unwrap_or(0);
+        if used > room {
+            break;
+        }
+        start = index;
+    }
+    format!("…{}", &text[start..]).into()
+}
+
 type Refreshed = (Vec<Choice>, Vec<Usage>, Vec<Option<String>>);
 
 fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<Refreshed> {
@@ -142,9 +208,12 @@ fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<Refreshed
     let directories = entries
         .iter()
         .map(|entry| {
-            profiles[entry.profile]
-                .entry_directory(&entry.instance)
-                .unwrap_or(None)
+            let profile = &profiles[entry.profile];
+            let saved = profile.entry_directory(&entry.instance).unwrap_or(None)?;
+            Some(match profile.get("home") {
+                Ok(home) => entry_directory::display(Path::new(home), &saved),
+                Err(_) => saved,
+            })
         })
         .collect();
     Ok((entries, usage, directories))
@@ -355,12 +424,19 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 let [header_area, rows_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
                     .areas(border.inner(list_area));
                 frame.render_widget(border, list_area);
-                let columns = Columns::fit(header_area.width.into(), profiles, &entries, &visible);
+                let columns = Columns::fit(
+                    header_area.width.into(),
+                    profiles,
+                    &entries,
+                    &visible,
+                    &directories,
+                );
                 let header = format!(
-                    "  {:<width$} {:<STATUS_WIDTH$}{}",
+                    "  {:<width$} {:<STATUS_WIDTH$}{}{}",
                     "Sandbox",
                     "Status",
                     columns.stats("RAM", "Swap", "Uptime", "CPU"),
+                    columns.directory_header(),
                     width = columns.name,
                 );
                 frame.render_widget(Line::styled(header, Style::new().add_modifier(Modifier::BOLD)), header_area);
@@ -384,9 +460,9 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
                     spans.push(status_span(choice.state));
                     spans.push(Span::raw(metrics));
-                    if let Some(directory) = &directories[row.entry] {
+                    if let Some(directory) = columns.directory(directories[row.entry].as_deref()) {
                         spans.push(Span::styled(
-                            format!("  {directory}"),
+                            directory,
                             Style::new().add_modifier(Modifier::DIM),
                         ));
                     }
@@ -840,5 +916,72 @@ mod tests {
             assert_eq!(span.content.trim(), label);
             assert_eq!(span.width(), STATUS_WIDTH + 1);
         }
+    }
+
+    #[test]
+    fn long_directories_lose_their_start_to_an_ellipsis() {
+        for (directory, width, expected) in [
+            ("~/infrastructure", 16, "~/infrastructure"),
+            ("~/infrastructure", 30, "~/infrastructure"),
+            ("~/infrastructure", 15, "…infrastructure"),
+            ("~/infrastructure", 11, "…astructure"),
+            ("/srv/café", 6, "…/café"),
+            // A wide character that does not fit leaves its cells empty.
+            ("~/日本語", 6, "…本語"),
+            ("~/日本語", 4, "…語"),
+            ("~/日本語", 5, "…本語"),
+        ] {
+            assert_eq!(
+                shorten_start(directory, width),
+                expected,
+                "{directory} {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_shortens_to_its_last_component_at_most() {
+        for (directory, expected) in [
+            ("~/infrastructure", "…/infrastructure".width()),
+            ("~/a/b/project", "…/project".width()),
+            ("/etc", "/etc".width()),
+            ("~/cv", "~/cv".width()),
+            ("~", 1),
+            ("/", 1),
+            ("relative", "relative".len()),
+        ] {
+            assert_eq!(narrowest(directory), expected, "{directory}");
+        }
+    }
+
+    #[test]
+    fn the_directory_column_needs_its_header_and_every_last_component() {
+        let saved = |values: &[&str]| -> Vec<Option<String>> {
+            values
+                .iter()
+                .map(|value| Some((*value).into()))
+                .chain([None])
+                .collect()
+        };
+        // Nothing saved: no column.
+        assert_eq!(Columns::directory_width(80, &[None, None]), None);
+        // Short values still need room for the header.
+        assert_eq!(Columns::directory_width(8, &saved(&["~/cv"])), None);
+        assert_eq!(Columns::directory_width(9, &saved(&["~/cv"])), Some(9));
+        // `~/a/b/project` may shorten to `…/project`; `~/infrastructure` may not.
+        let directories = saved(&["~/a/b/project", "~/infrastructure"]);
+        assert_eq!(Columns::directory_width(15, &directories), None);
+        assert_eq!(Columns::directory_width(16, &directories), Some(16));
+        let columns = Columns {
+            name: 0,
+            stats_count: 0,
+            directory: Some(10),
+        };
+        assert_eq!(
+            columns.directory(Some("~/a/b/project")).as_deref(),
+            Some("  …b/project")
+        );
+        assert_eq!(columns.directory(None), None);
+        assert_eq!(columns.directory_header(), "  Directory");
     }
 }
