@@ -171,10 +171,12 @@ impl Query {
             .into_iter()
             // The guest is untrusted: a name must be one plain path component,
             // control characters could drive the terminal, and format
-            // characters could make it look like another name.
+            // characters could make it look like another name. U+FFFD marks
+            // bytes that were not UTF-8: no directory has the decoded name.
             .filter(|name| {
                 !matches!(name.as_str(), "" | "." | "..")
                     && !name.contains('/')
+                    && !name.contains(char::REPLACEMENT_CHARACTER)
                     && !name.chars().any(is_unsafe_to_show)
             })
             // Follow the shell convention: hidden directories need a leading dot.

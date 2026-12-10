@@ -202,7 +202,8 @@ again.
 Guest text is shown without control characters, Unicode format characters
 (bidi overrides and isolates, zero-width characters, the byte order mark) and
 line or paragraph separators, so it cannot disguise itself; names containing
-any of them are not offered. A reason longer than 200 characters is cut and
+any of them are not offered, nor are names that were not UTF-8 (decoded with
+U+FFFD), since no directory has them. A reason longer than 200 characters is cut and
 marked `… (trimmed)`; an honest one, an I/O error's text, is far shorter. The
 prompt's key line has a row of its own that no other text reaches. A guest can
 still word its reason to mislead, by design: it shows as the guest's words in
