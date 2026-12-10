@@ -58,6 +58,8 @@ struct Columns {
 
 impl Columns {
     const STAT_WIDTH: usize = 10;
+    /// RAM, swap, uptime and CPU.
+    const STATS: usize = 4;
     const DIRECTORY_HEADER: &str = "Directory";
     const DIRECTORY_GAP: &str = "  ";
 
@@ -87,7 +89,12 @@ impl Columns {
             .max("Sandbox".len());
         // Reserve two cells for the selection marker.
         let base_width = 2 + name + 1 + STATUS_WIDTH;
-        let stats_count = width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH);
+        // Count only the stats `stats` shows, so the rest is left to the
+        // directory: RAM and swap come as a pair, and there are four at most.
+        let stats_count = match width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH) {
+            0 | 1 => 0,
+            fitting => fitting.min(Self::STATS),
+        };
         let used = base_width + stats_count * (1 + Self::STAT_WIDTH) + Self::DIRECTORY_GAP.len();
         Self {
             name,
