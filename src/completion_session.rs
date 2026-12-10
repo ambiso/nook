@@ -302,6 +302,31 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[test]
+    fn a_guest_that_never_reads_cannot_hold_up_a_question() {
+        // The guest accepts and then reads nothing, so the socket's buffer
+        // fills up: asking must still return at once, and so must dropping
+        // the session.
+        let (host, guest) = UnixStream::pair().unwrap();
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let mut session = SocketSession::start(host).unwrap();
+            let long = format!("/{}", "directory/".repeat(400));
+            // About 4 MB, far more than a socket buffers.
+            for _ in 0..1000 {
+                if session.ask(Path::new(&long)).is_err() {
+                    break;
+                }
+            }
+            drop(session);
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("asking waits for the guest to read");
+        drop(guest);
+    }
+
     /// Property tests: answers written in pieces while the host is still
     /// asking. Each answer carries its question's path, so an answer
     /// matched to the wrong question shows.
