@@ -626,6 +626,34 @@ fn directory_arguments(start: &entry_directory::Start) -> Vec<&std::ffi::OsStr> 
     }
 }
 
+/// Whether sandbox `name`'s instance can be asked. `configured` is the option
+/// in the sandbox's current profile; `running` says whether the instance's
+/// running generation has it, or `None` when the instance is stopped.
+fn completion_available(
+    name: &str,
+    configured: bool,
+    running: impl FnOnce() -> std::result::Result<Option<bool>, tui::completion::Unavailable>,
+) -> std::result::Result<(), tui::completion::Unavailable> {
+    use tui::completion::Unavailable;
+    let turned_off = || {
+        Unavailable::Failed(format!(
+            "Directory completion is turned off for {name} \
+             (programs.nook.sandboxes.{name}.directoryCompletion)."
+        ))
+    };
+    match running()? {
+        // Starting it would not help a sandbox that has it turned off.
+        None if configured => Err(Unavailable::Stopped),
+        None => Err(turned_off()),
+        Some(true) => Ok(()),
+        // It runs: say why it cannot answer rather than offering to start it.
+        Some(false) if configured => Err(Unavailable::NeedsRestart(
+            "The instance started before directory completion was turned on.".into(),
+        )),
+        Some(false) => Err(turned_off()),
+    }
+}
+
 /// Connect to the completion bridge in `instance`'s guest. The error says why
 /// the guest cannot be asked and, for the first two kinds, what would fix it.
 pub(crate) fn connect_completion(
@@ -634,39 +662,24 @@ pub(crate) fn connect_completion(
 ) -> std::result::Result<completion_session::SocketSession, tui::completion::Unavailable> {
     use tui::completion::Unavailable;
     let flag = nook::directory_completion::PROFILE_FLAG;
-    let turned_off = || {
-        let name = profile.get("name").unwrap_or("?");
-        Unavailable::Failed(format!(
-            "Directory completion is turned off for {name} \
-             (programs.nook.sandboxes.{name}.directoryCompletion)."
-        ))
-    };
-    if !is_running(profile, instance) {
-        // Starting it would not help a sandbox that has it turned off.
-        return Err(if profile.flag(flag) {
-            Unavailable::Stopped
-        } else {
-            turned_off()
-        });
-    }
-    // It runs: say why it cannot answer rather than offering to start it.
-    let boot = profile.running_instance(instance).map_err(|error| {
-        Unavailable::Failed(format!(
-            "Completion failed: cannot read the running instance: {error}"
-        ))
-    })?;
-    let running = boot.entry_profile(profile).map_err(|error| {
-        Unavailable::NeedsRestart(format!("The instance cannot be entered: {error}."))
-    })?;
-    if !running.flag(flag) {
-        return Err(if profile.flag(flag) {
-            Unavailable::NeedsRestart(
-                "The instance started before directory completion was turned on.".into(),
-            )
-        } else {
-            turned_off()
-        });
-    }
+    completion_available(
+        profile.get("name").unwrap_or("?"),
+        profile.flag(flag),
+        || {
+            if !is_running(profile, instance) {
+                return Ok(None);
+            }
+            let boot = profile.running_instance(instance).map_err(|error| {
+                Unavailable::Failed(format!(
+                    "Completion failed: cannot read the running instance: {error}"
+                ))
+            })?;
+            let running = boot.entry_profile(profile).map_err(|error| {
+                Unavailable::NeedsRestart(format!("The instance cannot be entered: {error}."))
+            })?;
+            Ok(Some(running.flag(flag)))
+        },
+    )?;
     let failed = |error: io::Error| Unavailable::Failed(format!("Completion failed: {error}"));
     let runtime = profile
         .runtime(instance)
@@ -1188,6 +1201,37 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn completion_needs_the_option_in_the_profile_and_in_the_running_instance() {
+        use tui::completion::Unavailable;
+        let off = Err(Unavailable::Failed(
+            "Directory completion is turned off for dev \
+             (programs.nook.sandboxes.dev.directoryCompletion)."
+                .into(),
+        ));
+        let check = |configured, running| completion_available("dev", configured, || Ok(running));
+        assert_eq!(check(true, Some(true)), Ok(()));
+        assert_eq!(check(true, None), Err(Unavailable::Stopped));
+        assert!(matches!(
+            check(true, Some(false)),
+            Err(Unavailable::NeedsRestart(_))
+        ));
+        assert_eq!(check(false, None), off);
+        assert_eq!(check(false, Some(false)), off);
+        // Turned off since the instance started: the selector stops reading
+        // the guest at once, though the instance still listens.
+        assert_eq!(check(false, Some(true)), off);
+    }
+
+    #[test]
+    fn a_sandbox_with_completion_off_never_looks_at_the_instance() {
+        let outcome = completion_available("dev", false, || panic!("the instance was looked at"));
+        assert!(matches!(
+            outcome,
+            Err(tui::completion::Unavailable::Failed(_))
+        ));
+    }
 
     #[test]
     fn cli_definition_is_consistent() {
