@@ -6,6 +6,12 @@ license = "EUPL-1.2"
 repository = "https://github.com/ambiso/nook"
 description = "NixOS sandboxes managed by systemd, with the nk launcher"
 
+# fuzz/ shares the lock file and the license check (deny.toml); cargo
+# builds, tests and lints only the package unless asked for --workspace.
+[workspace]
+members = ["fuzz"]
+default-members = ["."]
+
 [[bin]]
 name = "nk"
 path = "src/main.rs"

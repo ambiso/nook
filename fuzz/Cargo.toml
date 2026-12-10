@@ -1,6 +1,7 @@
 # Coverage-guided fuzzing of the directory completion protocol; see
-# docs/development.md. Its own workspace, so the package's build, tests and
-# license check never see it.
+# docs/development.md. A member of the package's workspace, so it shares its
+# lock file and license check, but not a default member: the package's
+# build and tests leave it out.
 [package]
 name = "nook-fuzz"
 version = "0.0.0"
@@ -14,9 +15,6 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 nook = { path = "..", features = ["fuzz-checks"] }
-
-[workspace]
-members = ["."]
 
 [[bin]]
 name = "read_record"

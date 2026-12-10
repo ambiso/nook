@@ -70,7 +70,7 @@ nix develop
 cargo fmt --all -- --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo deny --locked check licenses
+cargo deny --workspace --locked check licenses
 cargo build --locked
 python3 tests/tui-smoke.py target/debug/nk
 python3 tests/delete-mount-smoke.py target/debug/nook-root
@@ -90,8 +90,9 @@ a same-filesystem bind mount. The bind-mount check runs the privileged
 owner is your first subordinate UID, so it needs `newuidmap` and entries for
 you in `/etc/subuid` and `/etc/subgid`.
 
-`deny.toml` checks the locked Rust dependency graph, including build and test
-dependencies, against a license allowlist. An unlisted or missing license fails
+`deny.toml` checks the locked Rust dependency graph of the whole workspace,
+the fuzz targets included (`--workspace`), and build and test dependencies,
+against a license allowlist. An unlisted or missing license fails
 the check. The package's Nix build runs the same check offline against its
 vendored crates. This covers Cargo dependencies, not the native libraries and
 tools supplied by Nix; it is not an automatic legal compatibility proof.
@@ -178,13 +179,11 @@ A failing input lands in `artifacts/TARGET/`; replay it with
 
 ### License check
 
-`fuzz/` is its own Cargo workspace with its own lock file, outside the
-package's build, so the Nix build's license check does not see it. Check it
-against the same `deny.toml`, from `fuzz/`:
-
-```sh
-cargo deny --config ../deny.toml --manifest-path Cargo.toml --locked check licenses
-```
+`fuzz/` is a member of the package's workspace, so it shares the package's
+`Cargo.lock`, and the license check with `--workspace` covers it, the Nix
+build's included. It is not a default member: `cargo build`, `cargo test`
+and `cargo clippy` leave it out unless given `--workspace`, and the Nix
+build never compiles it.
 
 Its `libfuzzer-sys` dependency is `(MIT OR Apache-2.0) AND NCSA`, for the
 bundled libFuzzer; `deny.toml` allows NCSA for that crate alone. The fuzz

@@ -1,4 +1,8 @@
 /target/
+# What cargo-fuzz keeps between runs (docs/development.md).
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
 /result*
 /.direnv/
 /.ruff_cache/
