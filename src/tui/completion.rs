@@ -225,6 +225,9 @@ impl Menu {
 /// it. Whatever happens to a completion, the input stays editable.
 pub(super) struct Completer {
     guest_home: PathBuf,
+    /// Whether the sandbox has completion turned on, so the key line offers
+    /// it. Tab still asks without it, and says that it is turned off.
+    pub(super) enabled: bool,
     pub(super) menu: Option<Menu>,
     /// Completion ended the input with this slash: typing `/` steps over it,
     /// so `/e` Tab `/` gives `/etc/`, not `/etc//`.
@@ -255,6 +258,7 @@ impl Completer {
     pub(super) fn new(guest_home: PathBuf, connect: Connect, control: Control) -> Self {
         Self {
             guest_home,
+            enabled: true,
             menu: None,
             added_slash: false,
             session: None,
@@ -696,7 +700,8 @@ impl Completer {
                 "Tab/↓ Shift+Tab/↑: choose   Enter: accept   Esc: back"
             }
             Some(_) => "Tab/↓ Shift+Tab/↑: choose   type to filter   Enter: save   Esc: close list",
-            None => "Tab: complete   Enter: save   Esc: cancel   Ctrl+U: clear",
+            None if self.enabled => "Tab: complete   Enter: save   Esc: cancel   Ctrl+U: clear",
+            None => "Enter: save   Esc: cancel   Ctrl+U: clear",
         }
     }
 }

@@ -199,6 +199,8 @@ fn profile(state: &Path) -> Profile {
             ("name".into(), "dev".into()),
             ("supervisorContract".into(), "2".into()),
             ("persistent".into(), "1".into()),
+            // A sandbox with completion turned on.
+            ("directoryCompletion".into(), "1".into()),
         ]),
         mounts: Vec::new(),
         host_environment: Vec::new(),

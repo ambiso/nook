@@ -69,6 +69,7 @@ impl DirectoryPrompt {
             control,
         );
         prompt.warning = warning;
+        prompt.completion.enabled = profile.flag(nook::directory_completion::PROFILE_FLAG);
         Ok(prompt)
     }
 
@@ -207,6 +208,9 @@ impl DirectoryPrompt {
     }
 
     fn keys(&self) -> &'static str {
+        if self.completion.menu.is_none() && self.rewrite.is_some() {
+            return "Tab: use guest path   Enter: save   Esc: cancel   Ctrl+U: clear";
+        }
         self.completion.keys()
     }
 
