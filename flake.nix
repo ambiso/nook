@@ -143,6 +143,20 @@
         system:
         let
           pkgs = pkgsFor system;
+          # Coverage-guided fuzzing (fuzz/, docs/development.md). cargo-fuzz
+          # needs nightly compiler flags; RUSTC_BOOTSTRAP lets the pinned
+          # stable compiler accept them, for cargo-fuzz's builds only, so the
+          # shell's other builds still refuse nightly features.
+          cargo-fuzz = pkgs.symlinkJoin {
+            inherit (pkgs.cargo-fuzz) name meta;
+            paths = [ pkgs.cargo-fuzz ];
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            postBuild = ''
+              wrapProgram $out/bin/cargo-fuzz --set RUSTC_BOOTSTRAP 1
+            '';
+          };
+        in
+        {
           default = pkgs.mkShell {
             packages = with pkgs; [
               cargo
@@ -150,6 +164,7 @@
               rustfmt
               clippy
               cargo-deny
+              cargo-fuzz
               bubblewrap
               pkg-config
               dbus.dev
@@ -160,18 +175,6 @@
             # contains rustup shims or a dependency has its own toolchain file.
             RUSTC = "${pkgs.rustc}/bin/rustc";
             RUSTDOC = "${pkgs.rustc}/bin/rustdoc";
-          };
-        in
-        {
-          inherit default;
-          # Coverage-guided fuzzing (fuzz/, docs/development.md). cargo-fuzz
-          # needs nightly compiler flags; RUSTC_BOOTSTRAP lets the pinned
-          # stable compiler accept them.
-          fuzz = pkgs.mkShell {
-            inputsFrom = [ default ];
-            packages = [ pkgs.cargo-fuzz ];
-            inherit (default) RUSTC RUSTDOC;
-            RUSTC_BOOTSTRAP = "1";
           };
         }
       );

@@ -157,14 +157,15 @@ cargo test --lib every_fuzz_seed
 
 ### Running the fuzzer
 
-The `fuzz` development shell adds cargo-fuzz. cargo-fuzz needs nightly
-compiler flags; the shell sets `RUSTC_BOOTSTRAP=1` so the pinned stable
-compiler accepts them. AddressSanitizer needs a runtime that the stable
+The development shell has cargo-fuzz. cargo-fuzz needs nightly compiler
+flags; the shell's `cargo fuzz` sets `RUSTC_BOOTSTRAP=1` for its own builds
+so the pinned stable compiler accepts them, and other builds still refuse
+nightly features. AddressSanitizer needs a runtime that the stable
 toolchain lacks, so the targets run without a sanitizer: the library forbids
 unsafe code, and the targets look for panics, hangs and wrong answers.
 
 ```sh
-nix develop .#fuzz
+nix develop
 cd fuzz
 cargo fuzz run --sanitizer none read_record corpus/read_record seeds/read_record -- -max_len=16384
 cargo fuzz run --sanitizer none serve corpus/serve seeds/serve -- -max_len=16384
