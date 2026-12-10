@@ -413,10 +413,10 @@ fn ended_sessions_are_replaced_on_the_next_tab() {
 }
 
 #[test]
-fn a_listing_error_names_the_directory_asked_about() {
-    // The guest says only why; the prompt names the directory it asked
-    // about, never one the guest made up.
-    for (input, asked) in [("/ro", "/"), ("~/", "/home/test"), ("/etc/ni", "/etc")] {
+fn a_listing_error_shows_only_the_reason() {
+    // The guest says only why; the directory is already in the input above,
+    // so the notice spends no width repeating it.
+    for input in ["/ro", "~/", "/etc/ni"] {
         let (_guest, mut prompt) = listing_prompt(input, |_: &Path| {
             Err("Permission denied (os error 13)".into())
         });
@@ -424,10 +424,7 @@ fn a_listing_error_names_the_directory_asked_about() {
         prompt.poll();
         assert_eq!(
             prompt.completion.notice.as_deref(),
-            Some(
-                format!("Completion failed: cannot list {asked}: Permission denied (os error 13)")
-                    .as_str()
-            ),
+            Some("Completion failed: Permission denied (os error 13)"),
             "{input}"
         );
     }
