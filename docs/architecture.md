@@ -195,8 +195,9 @@ decides when it accepts and reads, so the selector connects and writes on
 threads of its own and never waits for the guest. Each attempt connects
 without blocking. A missing, not yet listening or busy socket is tried again
 for up to 30 s, since an instance the selector has just started may still be
-booting, and an answer is given up on after 10 s. It never retries beyond
-that: after any failure, only the next Tab connects again.
+booting, or until the prompt closes; an answer is given up on after 10 s. It
+never retries beyond that: after any failure, only the next Tab connects
+again.
 
 Guest text is shown without control characters, Unicode format characters
 (bidi overrides and isolates, zero-width characters, the byte order mark) and

@@ -437,9 +437,18 @@ const CONNECT_RETRY: Duration = Duration::from_millis(100);
 /// hold the caller past `timeout`. Until then, a socket that is not there
 /// yet, not listening yet, or busy is tried again: an instance that has just
 /// started may still be booting. Anything else fails at once.
-pub fn connect(runtime: &Path, timeout: Duration, _wanted: &Weak<()>) -> io::Result<UnixStream> {
+///
+/// It also stops once nobody holds `wanted`'s `Arc` any more: the caller
+/// gave up waiting, as the selector does when its prompt closes.
+pub fn connect(runtime: &Path, timeout: Duration, wanted: &Weak<()>) -> io::Result<UnixStream> {
     let deadline = Instant::now() + timeout;
     loop {
+        if wanted.strong_count() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "nobody waits for the connection any more",
+            ));
+        }
         let error = match connect_once(runtime) {
             Ok(stream) => return Ok(stream),
             Err(error) => error,
