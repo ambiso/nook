@@ -25,6 +25,8 @@ pub struct SocketSession {
     /// a question the guest has not been asked, and ends the session.
     asked: Arc<AtomicU64>,
     events: mpsc::Receiver<Event>,
+    /// To the thread that writes the questions.
+    questions: mpsc::Sender<Vec<u8>>,
     ended: bool,
 }
 
@@ -38,6 +40,21 @@ impl SocketSession {
     fn start_counting_from(counted: u64, stream: UnixStream) -> io::Result<Self> {
         let reader = stream.try_clone()?;
         let (sender, events) = mpsc::channel();
+        // Questions are written on a thread of their own: a guest that reads
+        // nothing fills the socket's buffer, and the write then waits for
+        // it, never the selector. Dropping the session shuts the socket down,
+        // which ends a write that waits.
+        let (questions_sender, questions_receiver) = mpsc::channel::<Vec<u8>>();
+        let mut writer = stream.try_clone()?;
+        let writer_events = sender.clone();
+        thread::spawn(move || {
+            for question in questions_receiver {
+                if let Err(error) = writer.write_all(&question).and_then(|()| writer.flush()) {
+                    let _ = writer_events.send(Event::Ended(format!("Completion failed: {error}")));
+                    return;
+                }
+            }
+        });
         let asked = Arc::new(AtomicU64::new(counted));
         let questions = Arc::clone(&asked);
         thread::spawn(move || {
@@ -83,6 +100,7 @@ impl SocketSession {
             stream,
             asked,
             events,
+            questions: questions_sender,
             ended: false,
         })
     }
@@ -99,7 +117,7 @@ impl Session for SocketSession {
         let question = encode_question(directory)
             .ok_or("Completion failed: the directory cannot be sent to the guest.")?;
         // Counted before it is sent: the answer may arrive before the write
-        // returns. If the write fails, the selector drops the session; so it
+        // returns. If writing fails, the selector drops the session; so it
         // does when the count is at its end, and the next session counts
         // from 0.
         let number = self
@@ -110,10 +128,10 @@ impl Session for SocketSession {
             .ok()
             .and_then(|previous| previous.checked_add(1))
             .ok_or("Completion failed: the connection to the instance reached its limit. Tab again: reconnect.")?;
-        self.stream
-            .write_all(&question)
-            .and_then(|()| self.stream.flush())
-            .map_err(|error| format!("Completion failed: {error}"))?;
+        // The writer only stops when a write failed; it says why in an event.
+        self.questions
+            .send(question)
+            .map_err(|_| "Completion failed: the connection to the instance closed.")?;
         Ok(number)
     }
 
