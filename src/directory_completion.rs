@@ -1127,6 +1127,36 @@ mod tests {
         assert!(other.accept().is_err(), "the link was followed");
     }
 
+    /// A socket the guest listens on with a backlog of 0 and never accepts
+    /// from, its one queued connection already taken.
+    fn never_accepting(runtime: &Path) -> rustix::fd::OwnedFd {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
+        fs::create_dir_all(runtime.join(HOST_DIRECTORY)).unwrap();
+        let path = runtime.join(HOST_DIRECTORY).join(SOCKET);
+        let listener = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        listen(&listener, 0).unwrap();
+        let queued = UnixStream::connect(&path).unwrap();
+        // Kept open by the leak: the queue stays full for the whole test.
+        std::mem::forget(queued);
+        listener
+    }
+
+    #[test]
+    fn a_guest_that_never_accepts_cannot_hold_up_the_connection() {
+        let runtime = tempfile::tempdir().unwrap();
+        let _listener = never_accepting(runtime.path());
+        let (done, finished) = mpsc::channel();
+        let path = runtime.path().to_owned();
+        thread::spawn(move || {
+            let _ = done.send(connect(&path).map(|_| ()).map_err(|error| error.kind()));
+        });
+        let outcome = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("connecting still waits for the guest to accept");
+        assert!(outcome.is_err());
+    }
+
     /// Property tests: random questions, cancellations, splits and ends of
     /// file on the guest's side, random answers and bytes on the host's. Each
     /// answer carries its question's path, so a record answering the wrong
