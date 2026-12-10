@@ -62,6 +62,31 @@ def as_owner(command):
     return "su - alice -c " + shlex.quote("set -e; " + command)
 
 
+def completion_session(socket, questions):
+    """Ask each question over one connection to the completion socket, as the
+    owner, and return the records with NUL shown as `|`. Each question waits
+    for its whole record (it ends with an empty field), at most a minute,
+    before the next is sent: a new question cancels a listing that has not
+    finished, and end of file ends the session."""
+    asked = " ".join(shlex.quote(question) for question in questions)
+    return machine.succeed(
+        as_owner(
+            textwrap.dedent(f"""
+                coproc guest {{ socat - UNIX-CONNECT:{socket}; }}
+                for question in {asked}; do
+                    printf '%s\\0' "$question" >&"${{guest[1]}}"
+                    while IFS= read -r -d '' -t 60 field <&"${{guest[0]}}"; do
+                        printf '%s|' "$field"
+                        [ -n "$field" ] || continue 2
+                    done
+                    echo "no whole answer to $question within 60 s" >&2
+                    exit 1
+                done
+            """)
+        )
+    )
+
+
 def launcher(args):
     # Deliberately supply host X11 variables; only Wayland should be forwarded.
     return as_owner(
@@ -394,12 +419,7 @@ try:
     # get one record each, in order; end of file ends the session. Only
     # directories are listed, and a missing directory has nothing to list.
     socket = "/run/user/1000/sandbox/check/main/directory-completion/socket"
-    session = machine.succeed(
-        as_owner(
-            "(printf '/etc\\0'; sleep 2; printf 'relative\\0/nonexistent\\0'; sleep 2) | "
-            f"socat -t 5 - UNIX-CONNECT:{socket} | tr '\\0' '|'"
-        )
-    )
+    session = completion_session(socket, ["/etc", "relative", "/nonexistent"])
     assert session.startswith("0|") and "|nixos|" in session, session
     assert "|static|" in session and "|machine-id|" not in session, session
     assert session.endswith("||1|invalid question||0||"), session
