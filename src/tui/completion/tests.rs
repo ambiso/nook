@@ -837,6 +837,9 @@ fn completions_list_the_guest_directory_and_trust_none_of_its_names() {
             "\u{202e}gpj.exe",
             "zero\u{200b}width",
             "line\u{2028}break",
+            // Default-ignorable letters: they show as nothing.
+            "nixos\u{3164}",
+            "ni\u{115f}x",
             // Lossily decoded from bytes that are not UTF-8: no directory
             // has this name, so it is never offered.
             "nix\u{fffd}os",

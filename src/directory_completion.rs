@@ -974,6 +974,20 @@ mod tests {
             '\u{2029}',
             '\u{feff}',
             '\u{e0041}',
+            // Default_Ignorable_Code_Point outside the format characters:
+            // they show as nothing, though they are letters or marks.
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{3164}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{e0000}',
+            '\u{e0100}',
         ];
         for c in unsafe_ {
             assert!(is_unsafe_to_show(c), "{c:?}");
@@ -999,7 +1013,7 @@ mod tests {
         // Hidden characters go before counting: they can neither disguise
         // the text nor push it past the limit.
         assert_eq!(
-            read("txt.\u{202e}exe\u{200b}\u{2028}!"),
+            read("txt.\u{202e}exe\u{200b}\u{2028}\u{3164}!"),
             reason("txt.exe!".into())
         );
         let padded = format!("{exactly}{}", "\u{200b}".repeat(50));
