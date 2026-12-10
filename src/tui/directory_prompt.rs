@@ -354,7 +354,7 @@ mod tests {
 
     /// A sandbox without directory completion.
     fn turned_off() -> Connect {
-        Box::new(|| Err(Unavailable::Failed("turned off".into())))
+        Box::new(|| Box::new(|| Some(Err(Unavailable::Failed("turned off".into())))))
     }
 
     fn no_control() -> Control {

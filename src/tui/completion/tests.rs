@@ -67,16 +67,39 @@ fn guest() -> Shared {
     Shared::default()
 }
 
+/// Connects at once, as soon as the prompt asks.
 fn connect(guest: &Shared) -> Connect {
     let guest = Rc::clone(guest);
     Box::new(move || {
-        let mut state = guest.borrow_mut();
-        state.connects += 1;
-        if let Some(reason) = state.refuse.clone() {
-            return Err(reason);
-        }
-        state.open += 1;
-        Ok(Box::new(FakeSession(Rc::clone(&guest), 0)) as Box<dyn Session>)
+        let mut connected = Some(connect_now(&guest));
+        Box::new(move || connected.take())
+    })
+}
+
+fn connect_now(guest: &Shared) -> Connected {
+    let mut state = guest.borrow_mut();
+    state.connects += 1;
+    if let Some(reason) = state.refuse.clone() {
+        return Err(reason);
+    }
+    state.open += 1;
+    Ok(Box::new(FakeSession(Rc::clone(guest), 0)) as Box<dyn Session>)
+}
+
+/// Connects only once `ready` is set, like a guest that is slow to accept;
+/// until then the prompt must not wait.
+fn connect_when(guest: &Shared, ready: &Rc<RefCell<bool>>) -> Connect {
+    let (guest, ready) = (Rc::clone(guest), Rc::clone(ready));
+    Box::new(move || {
+        let (guest, ready) = (Rc::clone(&guest), Rc::clone(&ready));
+        let mut done = false;
+        Box::new(move || {
+            if done || !*ready.borrow() {
+                return None;
+            }
+            done = true;
+            Some(connect_now(&guest))
+        })
     })
 }
 
@@ -245,6 +268,64 @@ fn several_matches_fill_in_their_common_part_and_open_a_menu() {
             (3, "/etc/nixos/modules".into())
         ]
     );
+}
+
+#[test]
+fn the_prompt_stays_usable_while_it_connects_and_asks_once_connected() {
+    let guest = guest();
+    guest.borrow_mut().answer = Some(Box::new(|path: &Path| match path.to_str() {
+        Some("/etc") => names(&["nixos"]),
+        Some("/") => names(&["etc", "home"]),
+        _ => names(&[]),
+    }));
+    let ready = Rc::new(RefCell::new(false));
+    let mut prompt = prompt_with(None, "/etc/n", connect_when(&guest, &ready));
+    press(&mut prompt, KeyCode::Tab);
+    assert!(text(&prompt).contains("Connecting to the instance…"));
+    assert!(prompt.completion.busy());
+    // A second Tab waits for the same connection.
+    press(&mut prompt, KeyCode::Tab);
+    prompt.poll();
+    assert_eq!(guest.borrow().connects, 0);
+    // Typing works meanwhile, and forgets what Tab asked for.
+    clear(&mut prompt);
+    type_text(&mut prompt, "/h");
+    assert_eq!(prompt.input, "/h");
+    assert!(!text(&prompt).contains("Connecting"));
+    assert!(!prompt.completion.busy());
+    assert!(prompt.completion.waiting());
+    // The next Tab asks about the new input over the same connection.
+    press(&mut prompt, KeyCode::Tab);
+    assert!(text(&prompt).contains("Connecting to the instance…"));
+    *ready.borrow_mut() = true;
+    prompt.poll();
+    assert_eq!(prompt.input, "/home/");
+    let guest = guest.borrow();
+    assert_eq!(guest.connects, 1);
+    assert_eq!(guest.requests, [(1, "/".into())]);
+}
+
+#[test]
+fn a_connection_that_fails_after_an_edit_says_so_on_the_next_tab() {
+    let guest = guest();
+    guest.borrow_mut().refuse = Some(Unavailable::Failed(
+        "Completion failed: the instance did not accept the connection within 30s".into(),
+    ));
+    let ready = Rc::new(RefCell::new(false));
+    let mut prompt = prompt_with(None, "/e", connect_when(&guest, &ready));
+    press(&mut prompt, KeyCode::Tab);
+    type_text(&mut prompt, "t");
+    *ready.borrow_mut() = true;
+    prompt.poll();
+    // Nobody asked any more: the failure is not shown over the typing.
+    assert!(!text(&prompt).contains("did not accept"));
+    assert!(!prompt.completion.waiting());
+    // The next Tab connects again and shows why it failed.
+    press(&mut prompt, KeyCode::Tab);
+    prompt.poll();
+    assert!(text(&prompt).contains("did not accept the connection within 30s"));
+    assert_eq!(guest.borrow().connects, 2);
+    assert_eq!(prompt.input, "/et");
 }
 
 #[test]
@@ -627,7 +708,7 @@ fn a_failed_completion_explains_why_and_the_prompt_stays_usable() {
             "broken pipe",
             false,
         ),
-        (|_| (), "The guest did not answer in time.", false),
+        (|_| (), "The guest did not answer within 10ms.", false),
     ];
     for (setup, reason, keeps_session) in failures {
         let guest = guest();
@@ -722,9 +803,11 @@ fn a_sandbox_without_completion_says_so_and_the_prompt_stays_usable() {
         None,
         "/et",
         Box::new(|| {
-            Err(Unavailable::Failed(
-                "Directory completion is turned off for this sandbox.".into(),
-            ))
+            Box::new(|| {
+                Some(Err(Unavailable::Failed(
+                    "Directory completion is turned off for this sandbox.".into(),
+                )))
+            })
         }),
     );
     prompt.tab();

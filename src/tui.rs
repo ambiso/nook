@@ -585,7 +585,7 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             // instance to come up, to show the outcome.
             let waiting = directory_prompt
                 .as_ref()
-                .is_some_and(|prompt| prompt.completion.busy());
+                .is_some_and(|prompt| prompt.completion.waiting());
             let tick = Duration::from_millis(if waiting { 50 } else { 250 });
             if event::poll(tick)?
                 && let Event::Key(key) = event::read()?

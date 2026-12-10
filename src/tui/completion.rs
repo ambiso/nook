@@ -50,8 +50,14 @@ pub(crate) enum Unavailable {
     Failed(String),
 }
 
-/// Connects to the guest's completion bridge, or says why it cannot.
-pub(super) type Connect = Box<dyn Fn() -> std::result::Result<Box<dyn Session>, Unavailable>>;
+/// A session to the guest, or why there is none.
+pub(super) type Connected = std::result::Result<Box<dyn Session>, Unavailable>;
+/// A connection under way, asked each frame for its outcome without
+/// waiting: `None` until it has one.
+pub(super) type Connecting = Box<dyn FnMut() -> Option<Connected>>;
+/// Starts connecting to the guest's completion bridge. Everything that may
+/// wait (systemctl, the guest accepting) happens off the selector's thread.
+pub(super) type Connect = Box<dyn Fn() -> Connecting>;
 
 /// How a start or restart ended: a warning to show, or why it failed.
 pub(super) type BroughtUp = std::result::Result<Option<String>, String>;
@@ -59,12 +65,24 @@ pub(super) type BroughtUp = std::result::Result<Option<String>, String>;
 /// outcome once systemd is done.
 pub(super) type Control = Box<dyn Fn(Lifecycle) -> mpsc::Receiver<BroughtUp>>;
 
-/// Completion inside `choice`'s guest, through its completion bridge.
+/// Completion inside `choice`'s guest, through its completion bridge. Each
+/// connection is made on a thread of its own, which gives up after the
+/// connect timeout (`directory_completion::CONNECT_TIMEOUT`).
 pub(super) fn guest_completion(profile: &crate::Profile, choice: &crate::Choice) -> Connect {
     let (profile, instance) = (profile.clone(), choice.instance.clone());
     Box::new(move || {
-        crate::connect_completion(&profile, &instance)
-            .map(|session| Box::new(session) as Box<dyn Session>)
+        let (sender, receiver) = mpsc::channel();
+        let (profile, instance) = (profile.clone(), instance.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(crate::connect_completion(&profile, &instance));
+        });
+        Box::new(move || match receiver.try_recv() {
+            Ok(connected) => Some(connected.map(|session| Box::new(session) as Box<dyn Session>)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(Unavailable::Failed(
+                "Completion failed: connecting stopped without saying why.".into(),
+            ))),
+        })
     })
 }
 
@@ -82,8 +100,9 @@ pub(super) fn instance_control(profile: &crate::Profile, choice: &crate::Choice)
     })
 }
 
-/// How long Tab waits for the guest before giving up on its answer.
-const COMPLETION_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long Tab waits for the guest's answer once connected. Connecting has
+/// a timeout of its own, longer since the instance may still be booting.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Candidates the menu shows at once; it scrolls to keep the selection.
 const MENU_ROWS: usize = 6;
 
@@ -214,7 +233,11 @@ pub(super) struct Completer {
     /// dropping it ends the guest's session.
     session: Option<Box<dyn Session>>,
     connect: Connect,
+    /// A connection under way, and what to ask once it is made: `None`
+    /// after the input changed, until the next Tab.
+    connecting: Option<(Connecting, Option<Query>)>,
     pending: Option<PendingListing>,
+    /// How long a question waits for its answer.
     pub(super) timeout: Duration,
     blocked: Option<Blocked>,
     control: Control,
@@ -236,8 +259,9 @@ impl Completer {
             added_slash: false,
             session: None,
             connect,
+            connecting: None,
             pending: None,
-            timeout: COMPLETION_TIMEOUT,
+            timeout: ANSWER_TIMEOUT,
             blocked: None,
             control,
             bringing_up: None,
@@ -247,9 +271,18 @@ impl Completer {
         }
     }
 
-    /// Waiting for the guest or for the instance to come up; Tab waits too.
+    /// Waiting for the guest or for the instance to come up on behalf of a
+    /// Tab; the next Tab waits too.
     pub(super) fn busy(&self) -> bool {
-        self.pending.is_some() || self.bringing_up.is_some()
+        self.pending.is_some()
+            || self.bringing_up.is_some()
+            || matches!(self.connecting, Some((_, Some(_))))
+    }
+
+    /// Anything under way in the background, whose outcome the prompt shows
+    /// as soon as it comes: the selector then checks more often.
+    pub(super) fn waiting(&self) -> bool {
+        self.busy() || self.connecting.is_some()
     }
 
     /// A menu candidate is shown in the input; Enter accepts it.
@@ -265,11 +298,14 @@ impl Completer {
     }
 
     /// The input changed by hand: abandon any listing and narrow the menu.
-    /// The session stays open for the next Tab.
+    /// The session, or the connection under way, stays for the next Tab.
     pub(super) fn edited(&mut self, input: &str) {
         self.added_slash = false;
         self.pending = None;
         self.notice = None;
+        if let Some((_, query)) = &mut self.connecting {
+            *query = None;
+        }
         let narrowed = match (&self.menu, plan(&self.guest_home, input)) {
             (Some(menu), Plan::List(query)) if query.directory == menu.directory => {
                 Some(query.candidates(menu.names.clone()))
@@ -366,33 +402,24 @@ impl Completer {
         self.added_slash = input.ends_with('/');
     }
 
+    /// Ask the guest about `query`'s directory, connecting first if needed.
+    /// Nothing here waits: a connection is made in the background, and
+    /// `poll` asks once it is.
     fn ask(&mut self, query: Query) {
-        let session = match &mut self.session {
-            Some(session) => session,
-            None => match (self.connect)() {
-                Ok(session) => {
-                    self.blocked = None;
-                    self.session.insert(session)
+        let Some(session) = &mut self.session else {
+            // A connection under way after an edit: it asks this instead.
+            let mut connecting = match self.connecting.take() {
+                Some((connecting, _)) => connecting,
+                None => (self.connect)(),
+            };
+            match connecting() {
+                Some(connected) => self.connected(connected, Some(query)),
+                None => {
+                    self.connecting = Some((connecting, Some(query)));
+                    self.notice = Some("Connecting to the instance…".into());
                 }
-                // The second Tab on a stopped instance starts it.
-                Err(Unavailable::Stopped) if self.blocked == Some(Blocked::Stopped) => {
-                    self.bring_up(Lifecycle::Start);
-                    return;
-                }
-                Err(Unavailable::Stopped) => {
-                    self.blocked = Some(Blocked::Stopped);
-                    return;
-                }
-                Err(Unavailable::NeedsRestart(reason)) => {
-                    self.blocked = Some(Blocked::NeedsRestart(reason));
-                    return;
-                }
-                Err(Unavailable::Failed(reason)) => {
-                    self.blocked = None;
-                    self.notice = Some(reason);
-                    return;
-                }
-            },
+            }
+            return;
         };
         let question = match session.ask(&query.directory) {
             Ok(question) => question,
@@ -408,6 +435,38 @@ impl Completer {
             started: Instant::now(),
         });
         self.notice = Some("Asking the guest…".into());
+    }
+
+    /// A connection's outcome: ask `query` in the new session, or say what
+    /// stands in the way. Without a query (the input changed meanwhile), a
+    /// failure is only shown by the next Tab.
+    fn connected(&mut self, connected: Connected, query: Option<Query>) {
+        self.notice = None;
+        match connected {
+            Ok(session) => {
+                self.blocked = None;
+                self.session = Some(session);
+                if let Some(query) = query {
+                    self.ask(query);
+                }
+            }
+            // The second Tab on a stopped instance starts it.
+            Err(Unavailable::Stopped)
+                if query.is_some() && self.blocked == Some(Blocked::Stopped) =>
+            {
+                self.bring_up(Lifecycle::Start);
+            }
+            Err(Unavailable::Stopped) => self.blocked = Some(Blocked::Stopped),
+            Err(Unavailable::NeedsRestart(reason)) => {
+                self.blocked = Some(Blocked::NeedsRestart(reason));
+            }
+            Err(Unavailable::Failed(reason)) => {
+                self.blocked = None;
+                if query.is_some() {
+                    self.notice = Some(reason);
+                }
+            }
+        }
     }
 
     /// Ctrl+R: restart an instance that cannot complete otherwise, but only
@@ -426,6 +485,7 @@ impl Completer {
     fn bring_up(&mut self, lifecycle: Lifecycle) {
         // A restart ends the session anyway.
         self.session = None;
+        self.connecting = None;
         self.pending = None;
         self.notice = None;
         self.bringing_up = Some((lifecycle, (self.control)(lifecycle)));
@@ -435,6 +495,12 @@ impl Completer {
     /// or give up after the timeout; complete once the instance is up.
     pub(super) fn poll(&mut self, input: &mut String) -> bool {
         let mut changed = false;
+        if let Some((connecting, _)) = &mut self.connecting
+            && let Some(connected) = connecting()
+            && let Some((_, query)) = self.connecting.take()
+        {
+            self.connected(connected, query);
+        }
         if let Some((lifecycle, receiver)) = &self.bringing_up {
             let lifecycle = *lifecycle;
             let outcome = match receiver.try_recv() {
@@ -507,7 +573,10 @@ impl Completer {
             // The next Tab connects afresh instead of waiting on this session.
             self.pending = None;
             self.session = None;
-            self.notice = Some("The guest did not answer in time.".into());
+            self.notice = Some(format!(
+                "The guest did not answer within {:?}.",
+                self.timeout
+            ));
         }
         changed
     }
