@@ -39,6 +39,10 @@
 //! [`connect`]).
 
 use crate::entry_directory::valid_guest_path;
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{DefaultIgnorableCodePoint, GeneralCategory},
+};
 use rustix::{
     fs::{FileType, Mode, OFlags, ResolveFlags, fstat, openat2},
     net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with},
@@ -376,32 +380,18 @@ pub const TRIMMED: &str = "… (trimmed)";
 /// Whether `c` could disguise text from the guest instead of showing as
 /// itself: controls (`Cc`), format characters (`Cf`: bidi overrides and
 /// isolates, zero-width spaces and joiners, the byte order mark, invisible
-/// tags, …), and the line and paragraph separators.
+/// tags, …), the line and paragraph separators, and every other
+/// `Default_Ignorable_Code_Point` (Hangul fillers, the combining grapheme
+/// joiner, variation selectors, …), which shows as nothing. The Unicode data
+/// comes from `icu_properties`.
 pub fn is_unsafe_to_show(c: char) -> bool {
     c.is_control()
+        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
         || matches!(
-            u32::from(c),
-            0x00AD
-                | 0x0600..=0x0605
-                | 0x061C
-                | 0x06DD
-                | 0x070F
-                | 0x0890..=0x0891
-                | 0x08E2
-                | 0x180E
-                | 0x200B..=0x200F
-                | 0x2028..=0x202E
-                | 0x2060..=0x2064
-                | 0x2066..=0x206F
-                | 0xFEFF
-                | 0xFFF9..=0xFFFB
-                | 0x110BD
-                | 0x110CD
-                | 0x13430..=0x1343F
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0001
-                | 0xE0020..=0xE007F
+            CodePointMapData::<GeneralCategory>::new().get(c),
+            GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
         )
 }
 

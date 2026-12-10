@@ -17,6 +17,7 @@ colored_json = "5"
 crossterm = "0.29"
 dbus = { version = "0.9", features = ["stdfd"] }
 glob = "0.3"
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 nix = { version = "0.31", features = ["fs", "user", "signal", "mount"] }
 palette = { version = "0.7", default-features = false, features = ["libm"] }
 png = { version = "0.18", default-features = false }
