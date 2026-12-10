@@ -182,19 +182,29 @@ fn format_uptime(uptime: Option<u64>) -> String {
 /// stays readable: `…/name`, or the whole path when that is no wider.
 fn narrowest(directory: &str) -> usize {
     let full = directory.width();
-    match directory.trim_end_matches('/').rsplit_once('/') {
-        Some((_, last)) if !last.is_empty() => full.min("…/".width() + last.width()),
-        _ => full,
+    match directory.trim_end_matches('/').rfind('/') {
+        Some(slash) => full.min("…".width() + directory[slash..].width()),
+        None => full,
     }
 }
 
 /// Fit `text` into `width` cells, dropping its start for `…`: the end of a
-/// path names the directory.
+/// path names the directory. Whole components go, so no name shows cut,
+/// unless not even the last one fits.
 fn shorten_start(text: &str, width: usize) -> Cow<'_, str> {
     if text.width() <= width {
         return text.into();
     }
     let room = width.saturating_sub("…".width());
+    // The first slash from the left leaves the most that fits. A trailing
+    // slash would leave no name, so only slashes before the last one count.
+    if let Some((slash, _)) = text
+        .trim_end_matches('/')
+        .match_indices('/')
+        .find(|&(index, _)| text[index..].width() <= room)
+    {
+        return format!("…{}", &text[slash..]).into();
+    }
     let mut used = 0;
     let mut start = text.len();
     for (index, character) in text.char_indices().rev() {
