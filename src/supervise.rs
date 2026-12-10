@@ -2,7 +2,7 @@ use crate::{
     config::{
         Mount, MountSource, Profile, Result, safe_mount, valid_instance, valid_invocation_id,
     },
-    host_paths,
+    directory_completion, host_paths,
 };
 use std::{
     env,
@@ -1527,12 +1527,12 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     // The selector never completes in an ephemeral instance (it has no saved
     // entry directory), so it gets no share; without it, the guest's socket
     // unit fails its ConditionPathIsDirectory and never listens.
-    if profile.flag("directoryCompletion") && !instance.starts_with("e-") {
+    if profile.flag(directory_completion::PROFILE_FLAG) && !instance.starts_with("e-") {
         // The guest's completion socket unit listens in this directory, and
         // the selector connects from the host (`directory_completion::connect`,
         // which never follows a link the guest puts here). Start empty, so no
         // socket from an earlier run is left over.
-        let directory = user_runtime.join("directory-completion");
+        let directory = user_runtime.join(directory_completion::HOST_DIRECTORY);
         as_user(profile, || {
             match fs::remove_dir_all(&directory) {
                 Ok(()) => (),
