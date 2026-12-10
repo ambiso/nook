@@ -179,8 +179,8 @@ the connection as stdin and stdout, and closing it ends the session. Questions
 are guest paths, each ending in NUL. Every question gets exactly one record,
 in order, so records match questions by counting. A record is a status and
 NUL-terminated fields, ended by an empty field: `0` with the subdirectory
-names, `1` with the reason it could not list them (without the path: the
-selector names the directory it asked about), or `2` when the first byte of the next
+names, `1` with the reason it could not list them (without the path, which the
+selector knows already), or `2` when the first byte of the next
 question cancelled a listing that had not finished. The bridge logs errors and
 cancellations to the guest journal.
 

@@ -19,7 +19,7 @@
 //!
 //! - `0\0<name>\0…\0\0` lists the subdirectories,
 //! - `1\0<reason>\0\0` says why they could not be listed, without the
-//!   path: the host names the directory it asked about,
+//!   path, which the host knows already,
 //! - `2\0\0` answers a question that the next one cancelled.
 //!
 //! A name is never empty and never contains NUL, so records cannot run into
@@ -715,7 +715,7 @@ mod tests {
         guest.send(b"garbage\0/denied\0");
         let read = guest.records(2);
         assert_eq!(read[0], Record::Listing(Err("invalid question".into())));
-        // Only the reason crosses: the host names the directory it asked about.
+        // Only the reason crosses: the host knows which directory it asked about.
         assert_eq!(read[1], Record::Listing(Err("permission denied".into())));
         // An empty or overlong question is answered too, so counts stay aligned.
         guest.send(b"\0");

@@ -483,14 +483,9 @@ impl Completer {
                     self.notice = None;
                     match (listing, query) {
                         (Ok(names), Some(query)) => changed |= self.listed(input, query, names),
-                        // The guest says only why; the directory is ours.
-                        (Err(reason), Some(query)) => {
-                            self.notice = Some(format!(
-                                "Completion failed: cannot list {}: {reason}",
-                                query.directory.display()
-                            ));
-                        }
-                        (Err(reason), None) => {
+                        // The guest says only why; the directory is in the
+                        // input already.
+                        (Err(reason), _) => {
                             self.notice = Some(format!("Completion failed: {reason}"));
                         }
                         (Ok(_), None) => (),
