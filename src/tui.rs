@@ -968,6 +968,12 @@ mod tests {
             ("~/infrastructure", 15, "…infrastructure"),
             ("~/infrastructure", 11, "…astructure"),
             ("/srv/café", 6, "…/café"),
+            // Whole components go first, so no name shows cut.
+            ("~/a/bcdef/project", 16, "…/bcdef/project"),
+            ("~/a/bcdef/project", 12, "…/project"),
+            ("~/a/bcdef/project", 9, "…/project"),
+            ("~/a/project/", 10, "…/project/"),
+            // Only when not even the last component fits are characters cut.
             // A wide character that does not fit leaves its cells empty.
             ("~/日本語", 6, "…本語"),
             ("~/日本語", 4, "…語"),
@@ -986,6 +992,7 @@ mod tests {
         for (directory, expected) in [
             ("~/infrastructure", "…/infrastructure".width()),
             ("~/a/b/project", "…/project".width()),
+            ("~/a/project/", "…/project/".width()),
             ("/etc", "/etc".width()),
             ("~/cv", "~/cv".width()),
             ("~", 1),
@@ -1021,7 +1028,7 @@ mod tests {
         };
         assert_eq!(
             columns.directory(Some("~/a/b/project")).as_deref(),
-            Some("  …b/project")
+            Some("  …/project")
         );
         assert_eq!(columns.directory(None), None);
         assert_eq!(columns.directory_header(), "  Directory");
