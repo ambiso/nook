@@ -44,6 +44,7 @@ let
     "DBUS_SESSION_BUS_ADDRESS"
     "DBUS_SYSTEM_BUS_ADDRESS"
     "NOOK_FORWARDED_ENVIRONMENT"
+    "NOOK_ENTRY_DIRECTORY"
   ];
   resourceLimitNames = [
     "CPU"
@@ -470,6 +471,17 @@ let
         export LOGNAME=${lib.escapeShellArg username}
         export XDG_RUNTIME_DIR=/run/user/$EUID
 
+        # The helper names the instance's entry directory. Enter it before
+        # the guest's own environment loads, which must not decide it, and
+        # keep it in no shell variable a guest value could replace. The
+        # helper starts every entry in the home, so a missing entry
+        # directory falls back instead of failing.
+        if [[ -n "''${NOOK_ENTRY_DIRECTORY:-}" ]]; then
+          if ! cd -- "$NOOK_ENTRY_DIRECTORY" 2>/dev/null; then
+            echo "nook: cannot enter $NOOK_ENTRY_DIRECTORY; starting in $HOME" >&2
+          fi
+        fi
+
         # Static guest session values: NixOS generates them (system and
         # folded Home Manager) in /etc/set-environment.
         . /etc/set-environment
@@ -489,6 +501,10 @@ let
         ${lib.optionalString (
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
+
+        # Neither the helper's value nor one a guest module exports reaches
+        # commands.
+        unset NOOK_ENTRY_DIRECTORY
         exec "$@"
       '';
 
@@ -757,6 +773,9 @@ let
             supervisorExecutable = "${launcher}/bin/.nook-root-wrapped";
             shell = "${lib.getExe shellPackage}";
             entry = entry;
+            # The entry script changes to NOOK_ENTRY_DIRECTORY itself and falls
+            # back to the home, so the helper may pass any guest directory.
+            entryDirectoryFallback = 1;
             homeManagerService = homeManagerServiceName;
             desktopLauncher = desktopLauncher;
             exportDesktopEntries = if cfg.exportDesktopEntries then 1 else 0;

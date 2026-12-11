@@ -1,6 +1,6 @@
 use crate::{
-    Choice, InstanceState, Profile, Result, choices, delete_instance, new_ephemeral_id, parse_name,
-    prepare_deletion, request_stop,
+    Choice, InstanceState, Profile, Result, choices, delete_instance, entry_directory,
+    new_ephemeral_id, parse_name, prepare_deletion, request_stop,
     storage::SavedInstance,
     tui_colors::ProfilePalette,
     usage::{Usage, UsageMonitor},
@@ -16,8 +16,10 @@ use std::{
     borrow::Cow,
     io::{self, IsTerminal},
     ops::Range,
+    path::Path,
     time::{Duration, Instant},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 struct NamePrompt {
     profile: usize,
@@ -30,6 +32,9 @@ struct DeletePrompt {
     saved: SavedInstance,
     error: Option<String>,
 }
+
+mod directory_prompt;
+use directory_prompt::{DirectoryPrompt, Outcome};
 
 const STATUS_WIDTH: usize = 11;
 
@@ -47,16 +52,23 @@ fn status_span(state: InstanceState) -> Span<'static> {
 struct Columns {
     name: usize,
     stats_count: usize,
+    /// Cells for the entry directory, `None` while the column is hidden.
+    directory: Option<usize>,
 }
 
 impl Columns {
     const STAT_WIDTH: usize = 10;
+    /// RAM, swap, uptime and CPU.
+    const STATS: usize = 4;
+    const DIRECTORY_HEADER: &str = "Directory";
+    const DIRECTORY_GAP: &str = "  ";
 
     fn fit(
         width: usize,
         profiles: &[Profile],
         entries: &[Choice],
         visible: &[VisibleRow<'_>],
+        directories: &[Option<String>],
     ) -> Self {
         let name = entries
             .iter()
@@ -77,8 +89,43 @@ impl Columns {
             .max("Sandbox".len());
         // Reserve two cells for the selection marker.
         let base_width = 2 + name + 1 + STATUS_WIDTH;
-        let stats_count = width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH);
-        Self { name, stats_count }
+        // Count only the stats `stats` shows, so the rest is left to the
+        // directory: RAM and swap come as a pair, and there are four at most.
+        let stats_count = match width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH) {
+            0 | 1 => 0,
+            fitting => fitting.min(Self::STATS),
+        };
+        let used = base_width + stats_count * (1 + Self::STAT_WIDTH) + Self::DIRECTORY_GAP.len();
+        Self {
+            name,
+            stats_count,
+            directory: Self::directory_width(width.saturating_sub(used), directories),
+        }
+    }
+
+    /// The directory column takes what the stats leave. It is shown only when
+    /// its header fits and so does every saved directory, or at least its last
+    /// component after `…/`: a shortened path still tells which directory it
+    /// is. A long last component hides the column rather than all of them
+    /// becoming an unreadable `…`.
+    fn directory_width(available: usize, directories: &[Option<String>]) -> Option<usize> {
+        let needed = directories.iter().flatten().map(|d| narrowest(d)).max()?;
+        (available >= needed.max(Self::DIRECTORY_HEADER.len())).then_some(available)
+    }
+
+    fn directory_header(&self) -> String {
+        self.directory.map_or_else(String::new, |_| {
+            format!("{}{}", Self::DIRECTORY_GAP, Self::DIRECTORY_HEADER)
+        })
+    }
+
+    fn directory(&self, directory: Option<&str>) -> Option<String> {
+        let width = self.directory?;
+        Some(format!(
+            "{}{}",
+            Self::DIRECTORY_GAP,
+            shorten_start(directory?, width)
+        ))
     }
 
     fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str) -> String {
@@ -131,10 +178,62 @@ fn format_uptime(uptime: Option<u64>) -> String {
     }
 }
 
-fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<(Vec<Choice>, Vec<Usage>)> {
+/// The fewest cells a directory can be shortened to while its last component
+/// stays readable: `…/name`, or the whole path when that is no wider.
+fn narrowest(directory: &str) -> usize {
+    let full = directory.width();
+    match directory.trim_end_matches('/').rfind('/') {
+        Some(slash) => full.min("…".width() + directory[slash..].width()),
+        None => full,
+    }
+}
+
+/// Fit `text` into `width` cells, dropping its start for `…`: the end of a
+/// path names the directory. Whole components go, so no name shows cut,
+/// unless not even the last one fits.
+fn shorten_start(text: &str, width: usize) -> Cow<'_, str> {
+    if text.width() <= width {
+        return text.into();
+    }
+    let room = width.saturating_sub("…".width());
+    // The first slash from the left leaves the most that fits. A trailing
+    // slash would leave no name, so only slashes before the last one count.
+    if let Some((slash, _)) = text
+        .trim_end_matches('/')
+        .match_indices('/')
+        .find(|&(index, _)| text[index..].width() <= room)
+    {
+        return format!("…{}", &text[slash..]).into();
+    }
+    let mut used = 0;
+    let mut start = text.len();
+    for (index, character) in text.char_indices().rev() {
+        used += character.width().unwrap_or(0);
+        if used > room {
+            break;
+        }
+        start = index;
+    }
+    format!("…{}", &text[start..]).into()
+}
+
+type Refreshed = (Vec<Choice>, Vec<Usage>, Vec<Option<String>>);
+
+fn refresh(profiles: &[Profile], monitor: &mut UsageMonitor) -> Result<Refreshed> {
     let entries = choices(profiles)?;
     let usage = monitor.sample(profiles, &entries);
-    Ok((entries, usage))
+    let directories = entries
+        .iter()
+        .map(|entry| {
+            let profile = &profiles[entry.profile];
+            let saved = profile.entry_directory(&entry.instance).unwrap_or(None)?;
+            Some(match profile.get("home") {
+                Ok(home) => entry_directory::display(Path::new(home), &saved),
+                Err(_) => saved,
+            })
+        })
+        .collect();
+    Ok((entries, usage, directories))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,11 +405,12 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             .map(|profile| palette.color(&profile.values["name"]))
             .collect();
         let mut monitor = UsageMonitor::default();
-        let (mut entries, mut usage) = refresh(profiles, &mut monitor)?;
+        let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
         let mut selection = ListState::default().with_selected(Some(0));
         let mut refreshed = Instant::now();
         let mut prompt: Option<NamePrompt> = None;
         let mut deletion: Option<DeletePrompt> = None;
+        let mut directory_prompt: Option<DirectoryPrompt> = None;
         let mut status: Option<String> = None;
         let mut query = String::new();
         let mut search_draft: Option<String> = None;
@@ -341,12 +441,19 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 let [header_area, rows_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
                     .areas(border.inner(list_area));
                 frame.render_widget(border, list_area);
-                let columns = Columns::fit(header_area.width.into(), profiles, &entries, &visible);
+                let columns = Columns::fit(
+                    header_area.width.into(),
+                    profiles,
+                    &entries,
+                    &visible,
+                    &directories,
+                );
                 let header = format!(
-                    "  {:<width$} {:<STATUS_WIDTH$}{}",
+                    "  {:<width$} {:<STATUS_WIDTH$}{}{}",
                     "Sandbox",
                     "Status",
                     columns.stats("RAM", "Swap", "Uptime", "CPU"),
+                    columns.directory_header(),
                     width = columns.name,
                 );
                 frame.render_widget(Line::styled(header, Style::new().add_modifier(Modifier::BOLD)), header_area);
@@ -370,6 +477,12 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
                     spans.push(status_span(choice.state));
                     spans.push(Span::raw(metrics));
+                    if let Some(directory) = columns.directory(directories[row.entry].as_deref()) {
+                        spans.push(Span::styled(
+                            directory,
+                            Style::new().add_modifier(Modifier::DIM),
+                        ));
+                    }
                     let line = Line::from(spans);
                     if row.matches {
                         ListItem::new(line)
@@ -392,7 +505,7 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 let help = status.as_deref().unwrap_or(if visible.is_empty() {
                     "No matching instances"
                 } else {
-                    "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   s: stop   d: delete   q: quit"
+                    "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   c: cwd   s: stop   d: delete   q: quit"
                 });
                 frame.render_widget(
                     Paragraph::new(format!("{search_line}\n{help}")).wrap(Wrap { trim: false }),
@@ -452,6 +565,33 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                         popup,
                     );
                 }
+                if let Some(directory_prompt) = &directory_prompt {
+                    let area = frame.area();
+                    // Host paths are long; prefer width and let them wrap.
+                    let width = area.width.saturating_sub(4).min(100);
+                    let lines = directory_prompt.lines();
+                    // Fit the menu; borders take two rows, wrapping maybe a few more.
+                    let wanted = u16::try_from(lines.len() + 4).unwrap_or(u16::MAX);
+                    let height = area.height.min(wanted);
+                    let popup = Rect::new(
+                        area.x + (area.width - width) / 2,
+                        area.y + (area.height - height) / 2,
+                        width,
+                        height,
+                    );
+                    let choice = &directory_prompt.choice;
+                    frame.render_widget(Clear, popup);
+                    frame.render_widget(
+                        Paragraph::new(lines)
+                            .block(Block::bordered().title(format!(
+                                " Entry directory · {}/{} ",
+                                profiles[choice.profile].get("name").unwrap_or("?"),
+                                choice.instance,
+                            )))
+                            .wrap(Wrap { trim: false }),
+                        popup,
+                    );
+                }
             })?;
             if event::poll(Duration::from_millis(250))?
                 && let Event::Key(key) = event::read()?
@@ -461,6 +601,29 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 }
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     return Ok(None);
+                }
+                if let Some(input) = &mut directory_prompt {
+                    match input.key(key) {
+                        Outcome::Stay => (),
+                        Outcome::Cancel => {
+                            status = Some(format!(
+                                "Entry directory of {}/{} unchanged",
+                                profiles[input.choice.profile].get("name").unwrap_or("?"),
+                                input.choice.instance
+                            ));
+                            directory_prompt = None;
+                        }
+                        Outcome::Save => match input.save(&profiles[input.choice.profile]) {
+                            Ok(message) => {
+                                status = Some(message);
+                                directory_prompt = None;
+                                (entries, usage, directories) = refresh(profiles, &mut monitor)?;
+                                refreshed = Instant::now();
+                            }
+                            Err(error) => input.error = Some(error.to_string()),
+                        },
+                    }
+                    continue;
                 }
                 if let Some(input) = &mut deletion {
                     match key.code {
@@ -474,7 +637,8 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                             match delete_instance(&profiles[choice.profile], &choice.instance) {
                                 Ok(()) => {
                                     deletion = None;
-                                    (entries, usage) = refresh(profiles, &mut monitor)?;
+                                    (entries, usage, directories) =
+                                        refresh(profiles, &mut monitor)?;
                                     refreshed = Instant::now();
                                 }
                                 Err(error) => input.error = Some(error.to_string()),
@@ -595,7 +759,7 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                                 ));
                                 continue;
                             }
-                            (entries, usage) = refresh(profiles, &mut monitor)?;
+                            (entries, usage, directories) = refresh(profiles, &mut monitor)?;
                             refreshed = Instant::now();
                         }
                     }
@@ -613,15 +777,32 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                             }
                         }
                     }
+                    KeyCode::Char('c') => {
+                        if let Some(choice) = selected_choice {
+                            if choice.instance.starts_with("e-") {
+                                status = Some(
+                                    "Ephemeral instances have no saved entry directory; \
+                                     use `nk launch --cwd DIR`"
+                                        .into(),
+                                );
+                                continue;
+                            }
+                            match DirectoryPrompt::open(&profiles[choice.profile], choice) {
+                                Ok(input) => directory_prompt = Some(input),
+                                Err(error) => status = Some(error.to_string()),
+                            }
+                        }
+                    }
                     _ => (),
                 }
             }
             // Avoid re-querying systemd for every frame or cursor movement.
             if prompt.is_none()
                 && deletion.is_none()
+                && directory_prompt.is_none()
                 && refreshed.elapsed() >= Duration::from_secs(2)
             {
-                (entries, usage) = refresh(profiles, &mut monitor)?;
+                (entries, usage, directories) = refresh(profiles, &mut monitor)?;
                 refreshed = Instant::now();
             }
         }
@@ -752,5 +933,114 @@ mod tests {
             assert_eq!(span.content.trim(), label);
             assert_eq!(span.width(), STATUS_WIDTH + 1);
         }
+    }
+
+    #[test]
+    fn a_wide_list_leaves_the_directory_what_the_stats_do_not_show() {
+        let profiles = [Profile {
+            dir: Default::default(),
+            values: [("name".into(), "dev".into())].into(),
+            mounts: vec![],
+            host_environment: vec![],
+            session_rules: vec![],
+            system_rules: vec![],
+            pasta: vec![],
+        }];
+        let entries = [Choice {
+            profile: 0,
+            instance: "main".into(),
+            state: InstanceState::default(),
+        }];
+        let directories = [Some("~/infrastructure".to_owned())];
+        // Marker, "Sandbox", gap, status and the four stats take
+        // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
+        // however many more stats would fit in it.
+        for width in [65 + 2 + 16, 120, 300] {
+            let columns = Columns::fit(width, &profiles, &entries, &[], &directories);
+            assert_eq!(columns.stats_count, 4, "{width}");
+            let row = format!(
+                "  {:<7} {:<STATUS_WIDTH$}{}{}",
+                "dev",
+                "",
+                columns.stats("1", "2", "3", "4"),
+                columns.directory(directories[0].as_deref()).unwrap(),
+            );
+            assert_eq!(row.width(), 65 + 2 + 16, "{width}");
+            assert!(row.ends_with("  ~/infrastructure"), "{width}");
+        }
+    }
+
+    #[test]
+    fn long_directories_lose_their_start_to_an_ellipsis() {
+        for (directory, width, expected) in [
+            ("~/infrastructure", 16, "~/infrastructure"),
+            ("~/infrastructure", 30, "~/infrastructure"),
+            ("~/infrastructure", 15, "…infrastructure"),
+            ("~/infrastructure", 11, "…astructure"),
+            ("/srv/café", 6, "…/café"),
+            // Whole components go first, so no name shows cut.
+            ("~/a/bcdef/project", 16, "…/bcdef/project"),
+            ("~/a/bcdef/project", 12, "…/project"),
+            ("~/a/bcdef/project", 9, "…/project"),
+            ("~/a/project/", 10, "…/project/"),
+            // Only when not even the last component fits are characters cut.
+            // A wide character that does not fit leaves its cells empty.
+            ("~/日本語", 6, "…本語"),
+            ("~/日本語", 4, "…語"),
+            ("~/日本語", 5, "…本語"),
+        ] {
+            assert_eq!(
+                shorten_start(directory, width),
+                expected,
+                "{directory} {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_shortens_to_its_last_component_at_most() {
+        for (directory, expected) in [
+            ("~/infrastructure", "…/infrastructure".width()),
+            ("~/a/b/project", "…/project".width()),
+            ("~/a/project/", "…/project/".width()),
+            ("/etc", "/etc".width()),
+            ("~/cv", "~/cv".width()),
+            ("~", 1),
+            ("/", 1),
+            ("relative", "relative".len()),
+        ] {
+            assert_eq!(narrowest(directory), expected, "{directory}");
+        }
+    }
+
+    #[test]
+    fn the_directory_column_needs_its_header_and_every_last_component() {
+        let saved = |values: &[&str]| -> Vec<Option<String>> {
+            values
+                .iter()
+                .map(|value| Some((*value).into()))
+                .chain([None])
+                .collect()
+        };
+        // Nothing saved: no column.
+        assert_eq!(Columns::directory_width(80, &[None, None]), None);
+        // Short values still need room for the header.
+        assert_eq!(Columns::directory_width(8, &saved(&["~/cv"])), None);
+        assert_eq!(Columns::directory_width(9, &saved(&["~/cv"])), Some(9));
+        // `~/a/b/project` may shorten to `…/project`; `~/infrastructure` may not.
+        let directories = saved(&["~/a/b/project", "~/infrastructure"]);
+        assert_eq!(Columns::directory_width(15, &directories), None);
+        assert_eq!(Columns::directory_width(16, &directories), Some(16));
+        let columns = Columns {
+            name: 0,
+            stats_count: 0,
+            directory: Some(10),
+        };
+        assert_eq!(
+            columns.directory(Some("~/a/b/project")).as_deref(),
+            Some("  …/project")
+        );
+        assert_eq!(columns.directory(None), None);
+        assert_eq!(columns.directory_header(), "  Directory");
     }
 }

@@ -135,10 +135,35 @@ explicitly allow-listed with `hostEnvironment` override those static values for
 one command; Nook applies its required identity, path, display, and bus values
 last. Static values are Nix store content and must not contain secrets.
 
-Shell and command launches translate the host's physical current directory
-when it lies within the selected instance's backing home. Symlink aliases work;
-paths outside that home fall back to the guest home. GUI entry points start at
-home. This translation does not add mounts or expose another instance's files.
+Shell, command and GUI launches translate the host's physical current directory
+when it lies within the selected instance's backing home. Symlink aliases work.
+Elsewhere, an entry starts in the instance's configured entry directory
+(`<state>/instances/<instance>/entry-directory`, set with `nk cwd` or the
+selector), or in the guest home when none is set. `--cwd DIR` replaces both
+for one entry; `--no-cwd` ignores only the configured value. Which host
+directories may become guest ones is decided by `nk` alone: it translates only
+paths inside the backing home, so a host `/etc` never becomes the guest's
+`/etc`. A configured value is a guest path and may name any guest directory;
+`nk` resolves it against the guest home on every entry. The guest decides
+whether it exists.
+
+`nk` passes the result to the privileged helper as one of two flags. Both take
+an absolute path without `..` that is valid UTF-8 without control characters,
+since systemd-run carries it over D-Bus as a string; `nk` warns and falls back
+when a translated host directory breaks that rule. `--working-directory` is a
+translated host directory: it must lie inside the guest home, exists through
+the bind mount, and becomes systemd-run's working directory. `--entry-directory`
+is a configured or `--cwd` directory that may be missing. Only generations
+whose profile sets `entryDirectoryFallback` accept it: the helper starts the
+entry in the home and passes the directory as `NOOK_ENTRY_DIRECTORY`, and the
+guest entry script changes to it, or warns and stays in the home, and unsets
+the variable. The helper always sets it, empty when there is none, and the
+script changes to it before the guest's own environment loads, keeping it in
+no shell variable: nothing the guest exports, under that name or another,
+decides where an entry starts. `environment` and `hostEnvironment` refuse the
+name. Older running generations ignore the
+setting until restarted. This translation does not add mounts or expose
+another instance's files.
 
 ## Filesystem and process isolation
 

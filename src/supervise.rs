@@ -1953,10 +1953,11 @@ pub fn enter(
     profile: &Profile,
     instance: &str,
     command: &[String],
-    directory: Option<&Path>,
+    start: &crate::entry_directory::Start,
     host_environment: &[String],
     expected_machine: Option<&str>,
 ) -> Result<i32> {
+    use crate::entry_directory::{ENTRY_FALLBACK_FLAG, Start, valid_guest_path};
     let caller: u32 = env::var("PKEXEC_UID")?.parse()?;
     if caller != profile.host_uid()? {
         return Err("caller does not own this sandbox profile".into());
@@ -1986,10 +1987,42 @@ pub fn enter(
         return Err("host environment variable is not allowed by the running profile".into());
     }
     let home = Path::new(profile.get("home")?);
-    let directory = directory.unwrap_or(home);
-    if !directory.starts_with(home) {
-        return Err("entry directory must be within the selected sandbox's home".into());
-    }
+    // Which host directories may become guest ones is decided by the
+    // unprivileged client: it translates only paths inside the instance's
+    // backing home, and such a working directory exists in the guest. A
+    // configured directory is any guest path, which the guest user could
+    // `cd` to anyway; it may be missing, so only generations whose entry
+    // script falls back to the home accept one. Both cross D-Bus as strings.
+    let (working_directory, entry_directory) = match start {
+        Start::Home => (home, None),
+        Start::Working(directory) => {
+            if valid_guest_path(directory).is_none() || !directory.starts_with(home) {
+                return Err(
+                    "working directory must be a printable path within the sandbox's home".into(),
+                );
+            }
+            (directory.as_path(), None)
+        }
+        Start::Configured(directory) => {
+            let Some(text) = valid_guest_path(directory) else {
+                return Err(
+                    "entry directory must be absolute, printable and contain no parent traversal"
+                        .into(),
+                );
+            };
+            if directory == home {
+                (home, None)
+            } else if profile.flag(ENTRY_FALLBACK_FLAG) {
+                (home, Some(text))
+            } else {
+                return Err(
+                    "the running generation cannot fall back from a missing entry directory; \
+                     restart the instance to enter elsewhere"
+                        .into(),
+                );
+            }
+        }
+    };
     let default_shell = [profile.get("shell")?.to_owned()];
     let command = if command.is_empty() {
         &default_shell
@@ -2031,7 +2064,14 @@ pub fn enter(
     for assignment in host_environment {
         run.arg(format!("--setenv={assignment}"));
     }
-    run.arg("--working-directory").arg(directory);
+    run.arg("--working-directory").arg(working_directory);
+    // The entry script changes to it, or warns and stays in the home. Always
+    // set, empty for none: the command inherits the guest user manager's
+    // environment, so an unset name would let the guest's own value decide.
+    run.arg(format!(
+        "--setenv=NOOK_ENTRY_DIRECTORY={}",
+        entry_directory.unwrap_or_default()
+    ));
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         return crate::session_pty::run(
             run,

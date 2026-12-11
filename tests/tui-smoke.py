@@ -26,6 +26,29 @@ def owner_key():
     )
 
 
+def screen(output, rows=24, columns=100):
+    """Replay cursor moves and text so diffed redraws read as the screen."""
+    grid = [[" "] * columns for _ in range(rows)]
+    row = column = 0
+    for match in re.finditer(
+        r"\x1b\[([0-9;?]*)([A-Za-z])|\x1b[^\[]|([^\x1b])", output
+    ):
+        parameters, final, character = match.groups()
+        if final == "H":
+            values = [int(value or 1) for value in parameters.split(";")] + [1, 1]
+            row, column = values[0] - 1, values[1] - 1
+        elif final == "J" and parameters == "2":
+            grid = [[" "] * columns for _ in range(rows)]
+        elif character == "\n":
+            row += 1
+        elif character == "\r":
+            column = 0
+        elif character is not None and 0 <= row < rows and 0 <= column < columns:
+            grid[row][column] = character
+            column += 1
+    return "\n".join("".join(line) for line in grid)
+
+
 def select_instance(binary, profiles, environment, actions, output_log=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
@@ -41,7 +64,10 @@ def select_instance(binary, profiles, environment, actions, output_log=None):
             try:
                 for expected, keys in actions:
                     deadline = time.monotonic() + 10
-                    while expected not in output.decode(errors="replace"):
+                    while not (
+                        expected in output.decode(errors="replace")
+                        or expected in screen(output.decode(errors="replace"))
+                    ):
                         if time.monotonic() >= deadline:
                             raise AssertionError(
                                 f"TUI did not display {expected!r}: {output[-2048:].decode(errors='replace')!r}"
@@ -110,6 +136,8 @@ def main():
             f"#!{sys.executable}\n"
             "import json, os, sys\n"
             "from pathlib import Path\n"
+            # The selector starts instances with --no-ask-password.
+            "sys.argv[1:] = [arg for arg in sys.argv[1:] if arg != '--no-ask-password']\n"
             "if sys.argv[1] == 'list-units':\n"
             "    active = os.environ.get('NOOK_SMOKE_STATE', 'inactive')\n"
             "    units = [{'unit': unit, 'active': active} for unit in json.loads(os.environ['NOOK_SMOKE_UNITS'])]\n"
@@ -306,6 +334,126 @@ def main():
                 for unit, instance in zip(units, ["main", "n-saved"])
             ), units
 
+            # The entry-directory prompt starts at ~, previews both paths,
+            # and saves invalid values as typed while warning about them.
+            setting = root / names[0] / "instances/n-saved/entry-directory"
+            backing = root / names[0] / "instances/n-saved/home"
+            prompt_output = bytearray()
+            started.unlink(missing_ok=True)
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [
+                        ("Nook", b"jc"),
+                        ("Directory: ~_", b""),
+                        (f"guest: {Path.home()} ", b""),
+                        (
+                            f"host:  {backing} ",
+                            b"\x15" + f"{backing}/nixos".encode(),
+                        ),
+                        # A pasted host path into the backing home: Tab uses it as ~/….
+                        ("As a guest path: ~/nixos", b"\t"),
+                        (f"guest: {Path.home()}/nixos ", b"\r"),
+                        ("starts in ~/nixos", b"c"),
+                        # Tab without a host path to rewrite changes nothing.
+                        ("Directory: ~/nixos_", b"\x15/etc/\tnixos"),
+                        ("only inside the guest", b""),
+                        ("guest: /etc/nixos ", b"\r"),
+                        ("starts in /etc/nixos", b"c\x15~root"),
+                        ("~user paths are not supported", b"\r"),
+                        ("it is ignored", b"q"),
+                    ],
+                    prompt_output,
+                )
+                == 0
+            )
+            assert "n-saved" in screen(prompt_output.decode(errors="replace"))
+            # The prompt never starts the instance.
+            assert not started.exists()
+            assert setting.read_text() == "~root\n"
+
+            # Esc cancels without saving what was typed.
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [
+                        ("Nook", b"jc"),
+                        ("Directory: ~root_", b"\x15/etc/"),
+                        ("guest: /etc ", b"\x1b"),
+                        ("Entry directory of", b"q"),
+                    ],
+                )
+                == 0
+            )
+            assert setting.read_text() == "~root\n"
+
+            def cwd(*arguments, check=True):
+                result = subprocess.run(
+                    [str(binary), "--profiles", str(profiles), "cwd", names[0], *arguments],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                assert (result.returncode == 0) == check, result.stderr
+                return result
+
+            def changed(now, restore):
+                return (
+                    f"{names[0]}/n-saved {now}\n"
+                    "To restore the previous entry directory, run:\n"
+                    f"  nk cwd {names[0]} --name saved {restore}\n"
+                )
+
+            assert cwd("--name", "saved").stdout == "~root\n"
+            result = cwd("--name", "saved", "~/my dir")
+            assert result.stdout == changed("starts in ~/my dir", "-- '~root'"), result.stdout
+            assert "does not exist" not in result.stderr
+            result = cwd("--name", "saved", "/etc")
+            assert result.stdout == changed("starts in /etc", "-- '~/my dir'"), result.stdout
+            # Any guest directory is a valid entry directory.
+            assert result.stderr == "", result.stderr
+            assert setting.read_text() == "/etc\n"
+            result = cwd("--name", "saved", "~root")
+            assert result.stdout == changed("starts in ~root", "-- /etc"), result.stdout
+            assert "~user" in result.stderr, result.stderr
+            assert cwd("--name", "saved", "--unset").stdout == changed(
+                "starts in its home again", "-- '~root'"
+            )
+            assert not setting.exists()
+            assert cwd("--name", "saved", "--unset").stdout == changed(
+                "starts in its home again", "--unset"
+            )
+            # The printed restore command works when pasted back, `--` included.
+            result = cwd("--name", "saved", "--", "-odd")
+            assert result.stdout == changed("starts in -odd", "--unset"), result.stdout
+            assert cwd("--name", "saved").stdout == "-odd\n"
+            assert cwd("--name", "saved", "src").stdout == changed("starts in src", "-- -odd")
+            assert "does not exist" in cwd("--name", "missing", "src", check=False).stderr
+            assert "ephemeral" in cwd(
+                "--instance", "e-0123456789abcdef", "src", check=False
+            ).stderr
+            listed = json.loads(
+                subprocess.run(
+                    [str(binary), "--profiles", str(profiles), "list", "--format=json"],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                ).stdout
+            )
+            assert [
+                row["entry_directory"]
+                for row in listed
+                if row["profile"] == names[0] and row["instance"] == "n-saved"
+            ] == ["src"], listed
+            cwd("--name", "saved", "--unset")
+
             stopped.unlink()
             saved = root / names[0] / "instances/n-saved"
             other = root / names[1] / "instances/n-saved"
@@ -358,7 +506,7 @@ def main():
             for name in names:
                 shutil.rmtree(runtime / name, ignore_errors=True)
         print(
-            "CLI/TUI checks passed: --join, naming, tree search, stop, deletion guards and cancellation"
+            "CLI/TUI checks passed: --join, naming, tree search, stop, entry directories, deletion guards and cancellation"
         )
 
 

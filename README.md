@@ -559,6 +559,13 @@ nk launch dev --join -- git status    # require an already running instance
 nk list
 nk list --format=json                 # machine-readable instance inventory
 nk path dev --instance n-my-project   # print an instance's host home path
+nk cwd dev --name my-project nixos    # start entries in ~/nixos (also '~/nixos')
+nk cwd dev /etc/nixos                 # or anywhere in the guest
+nk cwd dev --name my-project          # show the configured entry directory
+nk cwd dev --name my-project --unset  # start in the home again
+nk shell dev --cwd /etc/nixos         # this entry only, whatever is saved
+nk shell dev --cwd '~'                # this entry in the home, from anywhere
+nk shell dev --no-cwd                 # this entry as if nothing were saved
 nk stop dev --name my-project
 nk stop dev --all                         # stop every running instance of dev
 nk stop --all                             # stop every running sandbox
@@ -569,8 +576,8 @@ nk delete dev --name my-project        # confirm permanent removal of saved data
 tab-separated output when redirected. JSON is pretty-printed and colored on a
 terminal, while redirected `--format=json` output is compact JSON without ANSI
 escapes. Set `NO_COLOR` to disable color without disabling terminal formatting.
-Each JSON entry includes `uptime_seconds`, `cpu_percent`, `ram_bytes`,
-`memory_current_bytes`, and `swap_bytes`. `ram_bytes` is the same estimate the
+Each JSON entry includes `entry_directory`, `uptime_seconds`, `cpu_percent`,
+`ram_bytes`, `memory_current_bytes`, and `swap_bytes`. `ram_bytes` is the same estimate the
 TUI shows. `memory_current_bytes` is the full cgroup memory charge, including
 file cache. Unavailable readings are `null`. CPU is sampled over a short
 interval, with 100% representing one fully used core.
@@ -591,8 +598,8 @@ In the selector, use arrows or **j/k** to select a row, **Enter** to launch/ente
 **Enter** keeps the filter, **Esc** cancels or clears it, and **Backspace** on an
 empty query exits search),
 **n** to create a named instance from that profile, **e** for an ephemeral
-instance, **s** to stop, **d** to delete a stopped named instance after confirmation,
-and **q** to quit. The Status column shows **● running**, **○ stopped**, and
+instance, **c** to set the instance's entry directory, **s** to stop, **d** to
+delete a stopped named instance after confirmation, and **q** to quit. The Status column shows **● running**, **○ stopped**, and
 **◌ stopping…** while systemd has a stop pending or is shutting the instance
 down. Named instances remain listed when stopped. Names accept 1–24 lowercase
 letters, digits, or hyphens.
@@ -621,6 +628,37 @@ that profile, while `nk stop --all` stops every running instance in the profile
 catalog. Both commands skip already stopped instances and report each stop
 request; if one request fails, remaining instances are still stopped and the
 command exits nonzero.
+
+Main and named instances can each have an entry directory, where shells,
+commands and GUI applications start. It is unset by default, which starts in
+the guest home. Set it with **c** in the selector or `nk cwd`. Accepted values
+are `~/DIR`, `DIR` or `./DIR` relative to the guest home, or any absolute guest
+path such as `/etc/nixos`; quote `'~/DIR'` on the command line so the host shell
+does not expand it. The value is saved as typed. An invalid value (`..` or
+`~user`) produces a warning, and entries then start in the home; so does a
+directory that does not exist, which the guest reports when you enter. Running
+`nk` from inside the instance's backing home still opens the corresponding guest
+directory instead; any other host directory, such as the host's `/etc`, is never
+carried into the guest. A host directory whose name is not valid UTF-8 or
+contains control characters cannot be passed to the guest; `nk` warns and uses
+the entry directory or the home instead.
+
+`nk launch` and `nk shell` take `--cwd DIR` to start one entry in DIR, with the
+same syntax, even when run from inside the backing home; `--cwd '~'` therefore
+always starts in the home. An invalid `--cwd` is an error. `--no-cwd` ignores
+the saved entry directory for one entry, so a host directory inside the backing
+home is still translated. Ephemeral instances have no saved entry directory,
+but `--cwd` works for them too.
+
+The selector's prompt shows the resulting guest path, and the host path for one
+in a persistent home. A pasted host path into the backing home is offered as
+a guest path, `~/…`; **Tab** uses it. Enter saves the value as typed, even an
+invalid one, and Esc leaves the saved value unchanged.
+
+When `nk cwd` changes a value, it prints where entries start now and the
+`nk cwd` command that restores the previous value. Instances started before an
+update ignore the setting until restarted, and refuse `--cwd` for any directory
+other than `~`.
 
 Guest hostnames default to the template and instance name: `dev-main`,
 `dev-project` for `--name project`, or `dev-e-…` for an ephemeral instance.

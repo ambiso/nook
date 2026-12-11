@@ -538,6 +538,22 @@ pkgs.testers.runNixOSTest {
         audio = false;
         packages = [ portalPython ];
       };
+      # A guest module exports NOOK_ENTRY_DIRECTORY itself, and entry_directory
+      # for an application of its own. Only the value the privileged helper
+      # passes may decide where an entry starts.
+      programs.nook.sandboxes.pinned = {
+        gpu = false;
+        audio = false;
+        network = false;
+        nixosModules = [
+          {
+            environment.variables = {
+              NOOK_ENTRY_DIRECTORY = "/etc";
+              entry_directory = "/etc";
+            };
+          }
+        ];
+      };
       programs.nook.sandboxes.fallback = {
         persistent = false;
         gpu = false;

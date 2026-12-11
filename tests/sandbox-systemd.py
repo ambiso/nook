@@ -257,6 +257,129 @@ try:
     assert (
         machine.succeed(as_owner("cd /tmp && nk-check -c pwd")).strip() == "/home/alice"
     )
+    # A configured entry directory replaces the fallback to the guest home for
+    # shells and commands. Only a host directory inside the backing home is
+    # translated: from host /etc or /tmp, the setting (or the home) applies.
+    def entered(host="/tmp"):
+        cd = "cd " + shlex.quote(host) + " && "
+        return (
+            machine.succeed(as_owner(cd + "nk-check -c pwd")).strip(),
+            machine.succeed(as_owner(cd + "nk launch check -- pwd")).strip(),
+        )
+
+    def changed(now, restore, instance="main"):
+        name = "" if instance == "main" else " --name " + instance.removeprefix("n-")
+        return (
+            f"check/{instance} {now}\n"
+            "To restore the previous entry directory, run:\n"
+            f"  nk cwd check{name} {restore}\n"
+        )
+
+    for host in ["/etc", "/tmp"]:
+        assert entered(host) == ("/home/alice", "/home/alice"), host
+    assert cli("cwd check '~/example'") == changed("starts in ~/example", "--unset")
+    assert cli("cwd check") == "~/example\n"
+    # Not created yet: the guest warns and starts in the home.
+    missing = machine.succeed(as_owner("cd /tmp && nk-check -c pwd 2>&1"))
+    assert (
+        "nook: cannot enter /home/alice/example; starting in /home/alice" in missing
+    ), missing
+    assert entered() == ("/home/alice", "/home/alice")
+    inside("mkdir ~/example")
+    for host in ["/etc", "/tmp"]:
+        assert entered(host) == ("/home/alice/example", "/home/alice/example"), host
+    assert entered(project_directory)[0] == "/home/alice/Projects/project's %h/subdir"
+    # Any guest directory can be configured; it is the guest's /etc, entered
+    # because it is configured, not because of the host directory.
+    assert cli("cwd check /etc") == changed("starts in /etc", "-- '~/example'")
+    for host in ["/etc", "/tmp"]:
+        assert entered(host) == ("/etc", "/etc"), host
+    assert entered(project_directory)[1] == "/home/alice/Projects/project's %h/subdir"
+
+    # --cwd and --no-cwd apply to one entry. --cwd wins even from inside the
+    # backing home, so --cwd '~' always starts in the home; --no-cwd only
+    # ignores the saved value.
+    def launched(host, options):
+        cd = "cd " + shlex.quote(host) + " && "
+        return machine.succeed(as_owner(cd + "nk launch check " + options + " -- pwd")).strip()
+
+    assert launched("/tmp", "--cwd '~/example'") == "/home/alice/example"
+    assert launched(project_directory, "--cwd /etc") == "/etc"
+    assert launched(project_directory, "--cwd '~'") == "/home/alice"
+    assert launched("/tmp", "--no-cwd") == "/home/alice"
+    assert (
+        launched(project_directory, "--no-cwd")
+        == "/home/alice/Projects/project's %h/subdir"
+    )
+    refused = machine.fail(as_owner("cd /tmp && nk launch check --cwd '~root' -- pwd 2>&1"))
+    assert "--cwd ~root: ~user paths are not supported" in refused, refused
+    # A directory name that is valid on Linux but not UTF-8 (Latin-1 é)
+    # cannot reach the guest over D-Bus: entry warns and uses the setting.
+    latin1 = '"$(printf \'caf\\351\')"'
+    machine.succeed(
+        as_owner("mkdir -p ~/.sandbox/check/instances/main/home/Projects/" + latin1)
+    )
+    from_latin1 = machine.succeed(
+        as_owner(
+            "cd ~/.sandbox/check/instances/main/home/Projects/"
+            + latin1
+            + " && nk launch check -- pwd 2>&1"
+        )
+    )
+    assert "not valid UTF-8" in from_latin1, from_latin1
+    assert from_latin1.rstrip().splitlines()[-1] == "/etc", from_latin1
+    machine.succeed(
+        as_owner("rmdir ~/.sandbox/check/instances/main/home/Projects/" + latin1)
+    )
+
+    # Only the guest can tell whether a directory outside the home exists;
+    # its entry script falls back to the home.
+    assert cli("cwd check /nonexistent") == changed("starts in /nonexistent", "-- /etc")
+    fallback = machine.succeed(as_owner("cd /tmp && nk-check -c pwd 2>&1"))
+    assert "nook: cannot enter /nonexistent; starting in /home/alice" in fallback, (
+        fallback
+    )
+    assert entered() == ("/home/alice", "/home/alice")
+    # The variable that carries it never leaks into the entered command.
+    assert inside('echo "${NOOK_ENTRY_DIRECTORY-unset}"').strip() == "unset"
+    assert cli("cwd check --unset") == changed("starts in its home again", "-- /nonexistent")
+    machine.succeed(as_owner("test ! -e ~/.sandbox/check/instances/main/entry-directory"))
+    for host in ["/etc", "/tmp"]:
+        assert entered(host) == ("/home/alice", "/home/alice"), host
+    # A guest's own NOOK_ENTRY_DIRECTORY or entry_directory (the pinned
+    # sandbox exports both as /etc from a NixOS module) must not override
+    # where the helper starts an entry: not the home, not --cwd, not a
+    # translated host directory.
+    def pinned(host, options=""):
+        cd = "cd " + shlex.quote(host) + " && "
+        return machine.succeed(
+            as_owner(cd + "nk launch pinned " + options + " -- pwd")
+        ).strip()
+
+    pinned("/tmp")
+    pinned_project = "/home/alice/.local/state/nook/pinned/instances/main/home/project"
+    machine.succeed(as_owner("mkdir -p " + shlex.quote(pinned_project)))
+    cases = [
+        ("/tmp", "--cwd '~'", "/home/alice"),
+        ("/tmp", "--no-cwd", "/home/alice"),
+        ("/tmp", "", "/home/alice"),
+        ("/tmp", "--cwd /tmp", "/tmp"),
+        (pinned_project, "--no-cwd", "/home/alice/project"),
+        (pinned_project, "", "/home/alice/project"),
+    ]
+    started = {(host, options): pinned(host, options) for host, options, _ in cases}
+    expected = {(host, options): directory for host, options, directory in cases}
+    assert started == expected, started
+    assert (
+        cli('launch pinned -- bash -c \'echo "${NOOK_ENTRY_DIRECTORY-unset}"\'').strip()
+        == "unset"
+    )
+    # The guest's entry_directory is its own and reaches the command as is.
+    assert (
+        cli('launch pinned -- bash -c \'echo "${entry_directory-unset}"\'').strip()
+        == "/etc"
+    )
+    cli("stop pinned")
     # Starting another instance must not reuse this one's machine identity.
     first_machine_id = inside("cat /etc/machine-id").strip()
     inside("""
@@ -942,6 +1065,25 @@ for desktop_id, query in [
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
     assert "check\tn-from-tui\trunning" in cli("list")
+    # c in the selector edits the entry directory; Enter saves it as typed.
+    machine.succeed(
+        "(sleep 1; printf '/from-tui\\r'; sleep 1; printf c; sleep 1; "
+        "printf '\\025/etc\\r'; sleep 1; printf q) | "
+        + as_owner(
+            "TERM=xterm-256color timeout 60 script --quiet --return --command "
+            "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
+            "/tmp/sandbox-tui-entry-directory.log"
+        )
+    )
+    assert (
+        machine.succeed(
+            "cat /home/alice/.sandbox/check/instances/n-from-tui/entry-directory"
+        )
+        == "/etc\n"
+    )
+    assert cli("cwd check --name from-tui --unset") == changed(
+        "starts in its home again", "-- /etc", "n-from-tui"
+    )
     cli("stop check --name from-tui")
     assert "check\tn-from-tui\tstopped" in cli("list")
     inside("test -e ~/tui-created", "--name from-tui")

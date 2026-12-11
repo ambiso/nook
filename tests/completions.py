@@ -90,6 +90,10 @@ _clap_dynamic_completer_{name}
             assert "--serve" not in candidates(shell, [name, "--"])
             assert "n-project" in candidates(shell, [name, "launch", "dev", "--instance", "n-"])
             assert "project" in candidates(shell, [name, "launch", "dev", "--name", "p"])
+            assert "cwd" in candidates(shell, [name, "c"]), (shell, name)
+            assert "dev" in candidates(shell, [name, "cwd", "d"]), (shell, name)
+            assert "project" in candidates(shell, [name, "cwd", "dev", "--name", "p"])
+            assert "--unset" in candidates(shell, [name, "cwd", "dev", "--u"])
         print(f"{shell}: dynamic profiles, flags, aliases and saved instances passed")
 
     add_profile(directory, "dota-ai", state)
