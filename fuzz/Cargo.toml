@@ -1,0 +1,31 @@
+# Coverage-guided fuzzing of the directory completion protocol; see
+# docs/development.md. A member of the package's workspace, so it shares its
+# lock file and license check, but not a default member: the package's
+# build and tests leave it out.
+[package]
+name = "nook-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "EUPL-1.2"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+nook = { path = "..", features = ["fuzz-checks"] }
+
+[[bin]]
+name = "read_record"
+path = "fuzz_targets/read_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve"
+path = "fuzz_targets/serve.rs"
+test = false
+doc = false
+bench = false

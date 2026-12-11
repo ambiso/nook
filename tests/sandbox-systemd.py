@@ -62,6 +62,31 @@ def as_owner(command):
     return "su - alice -c " + shlex.quote("set -e; " + command)
 
 
+def completion_session(socket, questions):
+    """Ask each question over one connection to the completion socket, as the
+    owner, and return the records with NUL shown as `|`. Each question waits
+    for its whole record (it ends with an empty field), at most a minute,
+    before the next is sent: a new question cancels a listing that has not
+    finished, and end of file ends the session."""
+    asked = " ".join(shlex.quote(question) for question in questions)
+    return machine.succeed(
+        as_owner(
+            textwrap.dedent(f"""
+                coproc guest {{ socat - UNIX-CONNECT:{socket}; }}
+                for question in {asked}; do
+                    printf '%s\\0' "$question" >&"${{guest[1]}}"
+                    while IFS= read -r -d '' -t 60 field <&"${{guest[0]}}"; do
+                        printf '%s|' "$field"
+                        [ -n "$field" ] || continue 2
+                    done
+                    echo "no whole answer to $question within 60 s" >&2
+                    exit 1
+                done
+            """)
+        )
+    )
+
+
 def launcher(args):
     # Deliberately supply host X11 variables; only Wayland should be forwarded.
     return as_owner(
@@ -379,7 +404,66 @@ try:
         cli('launch pinned -- bash -c \'echo "${entry_directory-unset}"\'').strip()
         == "/etc"
     )
+    # pinned keeps directory completion off: no shared directory, no socket.
+    cli("launch pinned -- test ! -e /run/host/directory-completion")
     cli("stop pinned")
+    # check has it on. Nothing runs in the guest until the selector connects.
+    inside("systemctl --user is-active --quiet sandbox-directory-completion.socket")
+    assert (
+        inside(
+            "systemctl --user list-units --no-legend 'sandbox-directory-completion@*'"
+        ).strip()
+        == ""
+    )
+    # A connection is one session as the guest user. Questions end in NUL and
+    # get one record each, in order; end of file ends the session. Only
+    # directories are listed, and a missing directory has nothing to list.
+    socket = "/run/user/1000/sandbox/check/main/directory-completion/socket"
+    session = completion_session(socket, ["/etc", "relative", "/nonexistent"])
+    assert session.startswith("0|") and "|nixos|" in session, session
+    assert "|static|" in session and "|machine-id|" not in session, session
+    assert session.endswith("||1|invalid question||0||"), session
+    machine.succeed(f"test $(stat -c %U {socket}) = alice")
+    # The session ended with the connection.
+    no_sessions = "test -z \"$(systemctl --user list-units --no-legend 'sandbox-directory-completion@*')\""
+    machine.wait_until_succeeds(
+        launcher("launch check -- bash -c " + shlex.quote(no_sessions)), timeout=30
+    )
+    # The guest owns its completion directory, as it owns its home: what it
+    # leaves there never stops the next start. A directory it made
+    # unreadable stays, a link in place of its socket is removed (never what
+    # it points to), and a directory named like the socket only breaks the
+    # guest's own completion.
+    machine.succeed(as_owner("echo keep > /run/user/1000/keep-me"))
+    inside("""
+        cd /run/host/directory-completion
+        mkdir trap
+        touch trap/x
+        chmod 000 trap
+        rm socket
+        ln -s /run/user/1000/keep-me socket
+    """)
+    cli("stop check")
+    inside("systemctl --user is-active --quiet sandbox-directory-completion.socket")
+    session = completion_session(socket, ["/etc"])
+    assert session.startswith("0|") and "|nixos|" in session, session
+    machine.succeed(as_owner("grep -Fx keep /run/user/1000/keep-me"))
+    inside("""
+        cd /run/host/directory-completion
+        rm socket
+        mkdir socket
+    """)
+    cli("stop check")
+    inside("""
+        if systemctl --user is-active --quiet sandbox-directory-completion.socket; then
+            echo "the guest's socket listens in place of its directory" >&2
+            exit 1
+        fi
+        rmdir /run/host/directory-completion/socket
+        systemctl --user restart sandbox-directory-completion.socket
+    """)
+    session = completion_session(socket, ["/etc"])
+    assert session.startswith("0|") and "|nixos|" in session, session
     # Starting another instance must not reuse this one's machine identity.
     first_machine_id = inside("cat /etc/machine-id").strip()
     inside("""
@@ -1065,10 +1149,11 @@ for desktop_id, query in [
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
     assert "check\tn-from-tui\trunning" in cli("list")
-    # c in the selector edits the entry directory; Enter saves it as typed.
+    # Tab in the entry-directory prompt completes a guest path by asking the
+    # running guest: only /etc starts with "et" in the guest root.
     machine.succeed(
         "(sleep 1; printf '/from-tui\\r'; sleep 1; printf c; sleep 1; "
-        "printf '\\025/etc\\r'; sleep 1; printf q) | "
+        "printf '\\025/et\\t'; sleep 5; printf '\\r'; sleep 1; printf q) | "
         + as_owner(
             "TERM=xterm-256color timeout 60 script --quiet --return --command "
             "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
@@ -1079,10 +1164,10 @@ for desktop_id, query in [
         machine.succeed(
             "cat /home/alice/.sandbox/check/instances/n-from-tui/entry-directory"
         )
-        == "/etc\n"
+        == "/etc/\n"
     )
     assert cli("cwd check --name from-tui --unset") == changed(
-        "starts in its home again", "-- /etc", "n-from-tui"
+        "starts in its home again", "-- /etc/", "n-from-tui"
     )
     cli("stop check --name from-tui")
     assert "check\tn-from-tui\tstopped" in cli("list")
@@ -1182,6 +1267,22 @@ for desktop_id, query in [
         if line.split()[1].startswith("e-")
     )
     assert inside("uname -n", "--instance " + ephemeral).strip() == "check-" + ephemeral
+    # The selector never completes in an ephemeral instance (it has no saved
+    # entry directory), so check's directory completion stays off there: no
+    # shared directory on the host or in the guest, and no socket listening.
+    machine.fail(
+        "test -e /run/user/1000/sandbox/check/" + ephemeral + "/directory-completion"
+    )
+    inside(
+        """
+        test ! -e /run/host/directory-completion
+        if systemctl --user is-active --quiet sandbox-directory-completion.socket; then
+            echo "directory completion listens in an ephemeral instance" >&2
+            exit 1
+        fi
+    """,
+        "--instance " + ephemeral,
+    )
     cli("stop check --instance " + ephemeral)
     machine.fail("test -e /run/nook-ualice-check-" + ephemeral)
     inside(

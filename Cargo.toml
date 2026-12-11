@@ -6,6 +6,12 @@ license = "EUPL-1.2"
 repository = "https://github.com/ambiso/nook"
 description = "NixOS sandboxes managed by systemd, with the nk launcher"
 
+# fuzz/ shares the lock file and the license check (deny.toml); cargo
+# builds, tests and lints only the package unless asked for --workspace.
+[workspace]
+members = ["fuzz"]
+default-members = ["."]
+
 [[bin]]
 name = "nk"
 path = "src/main.rs"
@@ -17,14 +23,23 @@ colored_json = "5"
 crossterm = "0.29"
 dbus = { version = "0.9", features = ["stdfd"] }
 glob = "0.3"
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 nix = { version = "0.31", features = ["fs", "user", "signal", "mount"] }
 palette = { version = "0.7", default-features = false, features = ["libm"] }
 png = { version = "0.18", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-rustix = { version = "1.1", features = ["event", "fs", "process", "pty", "termios", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.3"
 tempfile = "3"
 unicode-width = "0.2"
 xterm-query = "0.6"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+[features]
+# The fuzz targets' checks (directory_completion::fuzz_checks) for fuzz/; the
+# tests run them on the seeds without it.
+fuzz-checks = []

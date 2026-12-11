@@ -685,6 +685,7 @@ let
             ./container.nix
           ]
           ++ lib.optionals homeManagerEnabled [ guestHomeManagerModule ]
+          ++ lib.optional cfg.directoryCompletion ./directory-completion.nix
           ++ cfg.nixosModules;
         }).config;
       # Everything the guest's per-user profile exposes from share/ mirrors
@@ -801,6 +802,10 @@ let
               lib.mapAttrsToList (limit: value: "${limit}=${toString value}") resourceLimits
             );
             portalAppId = "eu.ambiso.sandbox.profile_${lib.replaceStrings [ "-" ] [ "_" ] name}";
+          }
+          // lib.optionalAttrs cfg.directoryCompletion {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            directoryCompletion = 1;
           }
           // lib.optionalAttrs outer.hostIntegration.enable {
             # These values are only used by the standalone host install preview.
@@ -1051,6 +1056,36 @@ let
           type = types.bool;
           default = true;
           description = "Read host appearance settings and follow changes through the Settings portal. This does not enable file selection, screen capture, or other desktop portals.";
+        };
+        directoryCompletion = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let Tab in the selector's entry-directory prompt complete directory
+            names inside the running instance. The guest gets a socket unit at
+            `/run/host/directory-completion`, a directory the host shares with
+            it; nothing runs until the selector connects, and each connection
+            starts `nk` as the guest user to list one directory at a time.
+            Ephemeral instances never get it, by design: they have no saved
+            entry directory, so the host shares nothing with them for it.
+
+            Risks: the selector, running as you on the host, connects to a
+            socket the guest controls and reads its answers, so a compromised
+            guest can send it anything. The selector accepts only the expected
+            record shape, bounds every name and record, shows nothing that
+            could disguise text (control characters, bidi overrides,
+            zero-width and other invisible characters), cuts a long error with
+            "… (trimmed)", and opens the socket without following links the
+            guest may put in that directory. The guest can write to that
+            directory, in your runtime directory, as it can to its home; nothing
+            it leaves there stops the instance from starting. A compromised
+            guest can still word an error to mislead
+            you; no key does more than the prompt's own key line says, and that
+            line always keeps its place. The guest also learns when you press Tab
+            and which directories you ask about. Turning it on changes the guest
+            system, so running instances need a restart; turning it off stops
+            the selector asking them at once.
+          '';
         };
         nix = lib.mkOption {
           type = types.bool;

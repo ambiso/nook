@@ -165,6 +165,60 @@ name. Older running generations ignore the
 setting until restarted. This translation does not add mounts or expose
 another instance's files.
 
+Entry-directory completion is off unless a sandbox sets `directoryCompletion`,
+and always off in ephemeral instances, by design: they have no saved entry
+directory, so the selector never completes in them. For the main and named
+instances, the helper creates `directory-completion/` in the instance's runtime
+directory, removes a socket left from an earlier run (or a link in its place),
+and bind-mounts it at
+`/run/host/directory-completion`, where a guest user socket unit listens with
+`Accept=yes`. Every instance boots the same guest system, so the unit is in
+ephemeral instances too; without the mount its `ConditionPathIsDirectory`
+fails and nothing listens. Nothing runs until the selector connects on the first Tab; each
+connection starts `nk --directory-completion-bridge` as the guest user, with
+the connection as stdin and stdout, and closing it ends the session. Questions
+are guest paths, each ending in NUL. Every question gets exactly one record,
+in order, so records match questions by counting. A record is a status and
+NUL-terminated fields, ended by an empty field: `0` with the subdirectory
+names, `1` with the reason it could not list them (without the path, which the
+selector knows already), or `2` when the first byte of the next
+question cancelled a listing that had not finished. The bridge logs errors and
+cancellations to the guest journal.
+
+The guest is untrusted, and it owns the shared directory, as it owns its home:
+it can write there as the guest user or guest root, and what it leaves there
+stays. Nothing in it stops the instance from starting: the helper removes
+only a stale socket and ignores what it cannot remove, which breaks only the
+guest's own completion. The selector opens
+the socket with `openat2` beneath the runtime directory, refusing every
+symlink, checks that it is a socket, and connects through `/proc/self/fd`,
+so the guest cannot redirect it to another host socket. It accepts only the
+record shape above, bounds fields, names and records, decodes text lossily,
+ends the session on anything else, takes a record only for a question it has
+asked, checks every count, and still filters every name. The guest also
+decides when it accepts and reads, so the selector connects and writes on
+threads of its own and never waits for the guest. Each attempt connects
+without blocking. A missing, not yet listening or busy socket is tried again
+for up to 30 s, since an instance the selector has just started may still be
+booting, or until the prompt closes; an answer is given up on after 10 s. It
+never retries beyond that: after any failure, only the next Tab connects
+again.
+
+Guest text is shown without control characters, Unicode format characters
+(bidi overrides and isolates, zero-width characters, the byte order mark),
+line or paragraph separators, or any other character Unicode marks
+`Default_Ignorable_Code_Point` (Hangul fillers, variation selectors), which
+shows as nothing; the data comes from the `icu_properties` crate. So guest
+text cannot disguise itself; names containing
+any of them are not offered, nor are names that were not UTF-8 (decoded with
+U+FFFD), since no directory has them. A reason longer than 200 characters is cut and
+marked `… (trimmed)`; an honest one, an I/O error's text, is far shorter. The
+prompt's key line has a row of its own that no other text reaches. A guest can
+still word its reason to mislead, by design: it shows as the guest's words in
+the prompt's notice, and no key does anything but what the prompt offers. No
+privileged helper is involved, and the mount exposes nothing else of the host
+or of other instances.
+
 ## Filesystem and process isolation
 
 Each instance has a delegated cgroup and a disjoint private UID range. Container

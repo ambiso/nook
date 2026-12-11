@@ -34,6 +34,11 @@ rustPlatform.buildRustPackage {
       ./LICENSE
       ./deny.toml
       ./src
+      # A workspace member: cargo reads its manifest, and the license
+      # check its dependencies. The build leaves it out.
+      ./fuzz/Cargo.toml
+      # The fuzz seeds are regression tests in `cargo test`.
+      ./fuzz/seeds
       ./tests/completions.py
     ];
   };
@@ -46,7 +51,7 @@ rustPlatform.buildRustPackage {
   buildInputs = [ dbus ];
   nativeCheckInputs = [ cargo-deny ];
   postCheck = ''
-    cargo deny --offline --locked check licenses
+    cargo deny --workspace --offline --locked check licenses
   '';
   doInstallCheck = true;
   nativeInstallCheckInputs = [

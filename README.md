@@ -655,6 +655,38 @@ in a persistent home. A pasted host path into the backing home is offered as
 a guest path, `~/…`; **Tab** uses it. Enter saves the value as typed, even an
 invalid one, and Esc leaves the saved value unchanged.
 
+**Tab** can also complete directory names inside the running instance. This is
+off by default; turn it on per sandbox:
+
+```nix
+programs.nook.sandboxes.dev.directoryCompletion = true;
+```
+
+It applies to the main and named instances. Ephemeral instances never get it,
+by design: they have no saved entry directory, so there is nothing to complete
+in them, and the host shares nothing with them for it.
+
+Nothing runs until you press Tab: the guest then starts `nk` as your guest
+user to list directories, so completion shows exactly what you can see inside.
+Turning the option on needs a restart of running instances; turning it off
+stops the selector asking them at once.
+
+What this means for a compromised guest: it learns which directories you
+complete, and it can word an error to mislead you, so read the prompt's notice
+as the guest's words. It cannot change what a key does; the prompt's key line
+always keeps its place. It can write to the directory the host shares with it
+for the socket, in your runtime directory, as it can to its home. How the selector treats the guest's answers is in
+[architecture and configuration](docs/architecture.md).
+
+One match is filled in with its trailing `/`; typing `/` right after it steps
+over that slash, and the next Tab lists inside. Several matches fill in what
+they share and open a menu: typing narrows it without asking the guest again,
+Tab or ↓/↑ show a candidate in the input, Enter accepts it, and Esc goes back
+to what you typed. On a stopped instance, a second Tab starts it and then
+completes. An instance started before the option was turned on restarts on
+Ctrl+R pressed twice, which closes its open sessions. When completion fails or
+is turned off, the prompt says why, and you can still type a path and save it.
+
 When `nk cwd` changes a value, it prints where entries start now and the
 `nk cwd` command that restores the previous value. Instances started before an
 update ignore the setting until restarted, and refuse `--cwd` for any directory

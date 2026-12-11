@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod completion;
+mod completion_session;
 mod portal;
 mod tui;
 mod tui_colors;
@@ -21,7 +22,7 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
+    process::{Command, ExitStatus, Stdio},
 };
 
 #[derive(Parser)]
@@ -38,6 +39,10 @@ struct Cli {
     appearance_bridge: Option<String>,
     #[arg(long, hide = true)]
     document_mountpoint: bool,
+    /// Inside a guest: answer entry-directory completion on stdin and stdout,
+    /// a connection to the guest's completion socket, until it closes
+    #[arg(long, hide = true)]
+    directory_completion_bridge: bool,
 }
 
 #[derive(Subcommand)]
@@ -392,6 +397,45 @@ fn new_ephemeral_id() -> Result<String> {
 }
 
 fn start_instance(profile: &Profile, instance: &str) -> Result<()> {
+    if let Some(warning) = bring_up(profile, instance, Lifecycle::Start, Output::Terminal)? {
+        eprintln!("nk: {warning}");
+    }
+    Ok(())
+}
+
+/// What `bring_up` asks systemd to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lifecycle {
+    Start,
+    /// Stops every session inside the instance first.
+    Restart,
+}
+
+/// Where systemctl may write: the selector's screen must stay untouched.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Terminal,
+    Silent,
+}
+
+/// Start or restart an instance from the selector, where nothing may write to
+/// the terminal. Returns a warning to show, such as recovery mode.
+pub(crate) fn bring_up_quietly(
+    profile: &Profile,
+    instance: &str,
+    lifecycle: Lifecycle,
+) -> std::result::Result<Option<String>, String> {
+    bring_up(profile, instance, lifecycle, Output::Silent).map_err(|error| error.to_string())
+}
+
+/// Start or restart an instance and wait until it runs. Returns a warning for
+/// the user instead of printing it.
+fn bring_up(
+    profile: &Profile,
+    instance: &str,
+    lifecycle: Lifecycle,
+    output: Output,
+) -> Result<Option<String>> {
     let runtime = profile.runtime(instance)?;
     fs::create_dir_all(&runtime)?;
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
@@ -410,7 +454,23 @@ fn start_instance(profile: &Profile, instance: &str) -> Result<()> {
     let mut selection = tempfile::NamedTempFile::new_in(&runtime)?;
     selection.write_all(wayland.as_bytes())?;
     selection.persist(runtime.join("wayland"))?;
-    if !control_instance(profile, instance, "start")?.success() {
+    let verb = match lifecycle {
+        Lifecycle::Start => "start",
+        Lifecycle::Restart => "restart",
+    };
+    let started = if output == Output::Terminal {
+        control_instance(profile, instance, verb)?
+    } else {
+        // The owner may control these units without authentication; never
+        // let a password agent take over the selector's terminal.
+        Command::new("systemctl")
+            .args(["--no-ask-password", verb, &profile.unit(instance)?])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+    };
+    if !started.success() {
         let unit = profile.unit(instance)?;
         // Query only on failure: ordinary starts need no extra bus round trip.
         // Home Manager can install nk without installing its host services.
@@ -436,17 +496,17 @@ fn start_instance(profile: &Profile, instance: &str) -> Result<()> {
         .join("activation-failed")
         .exists()
     {
-        eprintln!(
+        return Ok(Some(format!(
             concat!(
-                "nk: Home Manager activation failed; continuing in recovery mode.\n",
+                "Home Manager activation failed; continuing in recovery mode.\n",
                 "Resolve the conflicting files (or set home-manager.backupFileExtension), ",
                 "then stop and relaunch {}/{}."
             ),
             profile.get("name")?,
             instance
-        );
+        )));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -564,6 +624,78 @@ fn directory_arguments(start: &entry_directory::Start) -> Vec<&std::ffi::OsStr> 
         Start::Working(directory) => vec!["--working-directory".as_ref(), directory.as_os_str()],
         Start::Configured(directory) => vec!["--entry-directory".as_ref(), directory.as_os_str()],
     }
+}
+
+/// Whether sandbox `name`'s instance can be asked. `configured` is the option
+/// in the sandbox's current profile; `running` says whether the instance's
+/// running generation has it, or `None` when the instance is stopped.
+fn completion_available(
+    name: &str,
+    configured: bool,
+    running: impl FnOnce() -> std::result::Result<Option<bool>, tui::completion::Unavailable>,
+) -> std::result::Result<(), tui::completion::Unavailable> {
+    use tui::completion::Unavailable;
+    let turned_off = || {
+        Unavailable::Failed(format!(
+            "Directory completion is turned off for {name} \
+             (programs.nook.sandboxes.{name}.directoryCompletion)."
+        ))
+    };
+    // The current profile decides first: turned off, the selector stops
+    // reading the guest at once, even from an instance that still listens,
+    // and starting or restarting it would not help.
+    if !configured {
+        return Err(turned_off());
+    }
+    match running()? {
+        None => Err(Unavailable::Stopped),
+        Some(true) => Ok(()),
+        // It runs: say why it cannot answer rather than offering to start it.
+        Some(false) => Err(Unavailable::NeedsRestart(
+            "The instance started before directory completion was turned on.".into(),
+        )),
+    }
+}
+
+/// Connect to the completion bridge in `instance`'s guest. The error says why
+/// the guest cannot be asked and, for the first two kinds, what would fix it.
+/// It stops trying once nobody holds `wanted`'s `Arc`.
+pub(crate) fn connect_completion(
+    profile: &Profile,
+    instance: &str,
+    wanted: &std::sync::Weak<()>,
+) -> std::result::Result<completion_session::SocketSession, tui::completion::Unavailable> {
+    use tui::completion::Unavailable;
+    let flag = nook::directory_completion::PROFILE_FLAG;
+    completion_available(
+        profile.get("name").unwrap_or("?"),
+        profile.flag(flag),
+        || {
+            if !is_running(profile, instance) {
+                return Ok(None);
+            }
+            let boot = profile.running_instance(instance).map_err(|error| {
+                Unavailable::Failed(format!(
+                    "Completion failed: cannot read the running instance: {error}"
+                ))
+            })?;
+            let running = boot.entry_profile(profile).map_err(|error| {
+                Unavailable::NeedsRestart(format!("The instance cannot be entered: {error}."))
+            })?;
+            Ok(Some(running.flag(flag)))
+        },
+    )?;
+    let failed = |error: io::Error| Unavailable::Failed(format!("Completion failed: {error}"));
+    let runtime = profile
+        .runtime(instance)
+        .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
+    let stream = nook::directory_completion::connect(
+        &runtime,
+        nook::directory_completion::CONNECT_TIMEOUT,
+        wanted,
+    )
+    .map_err(failed)?;
+    completion_session::SocketSession::start(stream).map_err(failed)
 }
 
 #[derive(Clone)]
@@ -948,6 +1080,17 @@ fn run() -> Result<i32> {
     if cli.document_mountpoint {
         return portal::document_mountpoint();
     }
+    if cli.directory_completion_bridge {
+        nook::directory_completion::serve(
+            io::stdin().lock(),
+            io::stdout(),
+            io::stderr(),
+            nook::directory_completion::list_directories,
+        );
+        // Returning ends the process, including any listing still running.
+        eprintln!("nk: the selector closed the completion session");
+        return Ok(0);
+    }
     let profiles = catalog(&cli.profiles.unwrap_or_else(default_profiles))?;
     migrate_stopped_profiles(&profiles);
     let Some(action) = cli.command else {
@@ -1066,6 +1209,37 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn completion_needs_the_option_in_the_profile_and_in_the_running_instance() {
+        use tui::completion::Unavailable;
+        let off = Err(Unavailable::Failed(
+            "Directory completion is turned off for dev \
+             (programs.nook.sandboxes.dev.directoryCompletion)."
+                .into(),
+        ));
+        let check = |configured, running| completion_available("dev", configured, || Ok(running));
+        assert_eq!(check(true, Some(true)), Ok(()));
+        assert_eq!(check(true, None), Err(Unavailable::Stopped));
+        assert!(matches!(
+            check(true, Some(false)),
+            Err(Unavailable::NeedsRestart(_))
+        ));
+        assert_eq!(check(false, None), off);
+        assert_eq!(check(false, Some(false)), off);
+        // Turned off since the instance started: the selector stops reading
+        // the guest at once, though the instance still listens.
+        assert_eq!(check(false, Some(true)), off);
+    }
+
+    #[test]
+    fn a_sandbox_with_completion_off_never_looks_at_the_instance() {
+        let outcome = completion_available("dev", false, || panic!("the instance was looked at"));
+        assert!(matches!(
+            outcome,
+            Err(tui::completion::Unavailable::Failed(_))
+        ));
+    }
 
     #[test]
     fn cli_definition_is_consistent() {

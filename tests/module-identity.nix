@@ -80,6 +80,9 @@ let
   forwardedEntryDirectory = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "NOOK_ENTRY_DIRECTORY" ];
   };
+  completionOn = evaluate {
+    home-manager.users.alice.programs.nook.sandboxes.dev.directoryCompletion = true;
+  };
   staleNook = pkgs.writeShellScriptBin "nk" "exit 99";
   stalePackageSet = pkgs.extend (_: _: { nook = staleNook; });
   stalePackageDefault =
@@ -166,6 +169,11 @@ assert lib.any (
   a:
   !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: NOOK_ENTRY_DIRECTORY" a.message
 ) forwardedEntryDirectory.home-manager.users.alice.assertions;
+# Directory completion is off by default: no guest socket unit.
+assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory-completion);
+assert
+  completionOn.home-manager.users.alice.programs.nook.sandboxes.dev._container.systemd.user.sockets
+    ? sandbox-directory-completion;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);

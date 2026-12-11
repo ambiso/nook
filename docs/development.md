@@ -70,7 +70,7 @@ nix develop
 cargo fmt --all -- --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
-cargo deny --locked check licenses
+cargo deny --workspace --locked check licenses
 cargo build --locked
 python3 tests/tui-smoke.py target/debug/nk
 python3 tests/delete-mount-smoke.py target/debug/nook-root
@@ -90,8 +90,9 @@ a same-filesystem bind mount. The bind-mount check runs the privileged
 owner is your first subordinate UID, so it needs `newuidmap` and entries for
 you in `/etc/subuid` and `/etc/subgid`.
 
-`deny.toml` checks the locked Rust dependency graph, including build and test
-dependencies, against a license allowlist. An unlisted or missing license fails
+`deny.toml` checks the locked Rust dependency graph of the whole workspace,
+the fuzz targets included (`--workspace`), and build and test dependencies,
+against a license allowlist. An unlisted or missing license fails
 the check. The package's Nix build runs the same check offline against its
 vendored crates. This covers Cargo dependencies, not the native libraries and
 tools supplied by Nix; it is not an automatic legal compatibility proof.
@@ -120,6 +121,74 @@ implemented by Miri, and also runs natively.
 Use a stable `TMPDIR` when building Miri artifacts. If cached
 artifacts retain a deleted directory from an earlier Nix shell, rerun with a
 fresh `CARGO_TARGET_DIR`.
+
+## Fuzzing
+
+The directory completion protocol crosses from an untrusted guest to the
+host, so besides its property tests it has two coverage-guided fuzz targets
+in `fuzz/`:
+
+- `read_record`: the host reading any bytes a guest sends. It must not
+  panic or hang, every record stays within the protocol's bounds and
+  printable, and a record decoded without loss encodes back to exactly the
+  bytes it was read from, so nothing the protocol forbids is accepted.
+- `serve`: the guest serving any questions until end of file. Its output is
+  whole records only, at most one per question and in order, each answering
+  its own question, with nothing written after end of file.
+
+The checks themselves are `nook::directory_completion::fuzz_checks`, built
+for the tests and with the `fuzz-checks` feature, which `fuzz/` enables; each
+target only passes its input to them.
+
+### Seeds, in every `cargo test`
+
+`fuzz/seeds/TARGET/` holds committed inputs, one raw file each (`.bin`):
+starting points for the fuzzer, such as a question longer than the guest
+accepts followed by valid ones, which libFuzzer rarely produces on its own.
+`cargo test` runs every seed through its target's checks
+(`every_fuzz_seed_passes_its_target_checks`), so the Nix build does too, and
+a failing seed names its file. To keep an input the fuzzer found as a
+regression test, copy it there:
+
+```sh
+cp fuzz/artifacts/serve/crash-… fuzz/seeds/serve/what-it-shows.bin
+cargo test --lib every_fuzz_seed
+```
+
+### Running the fuzzer
+
+The development shell has cargo-fuzz. cargo-fuzz needs nightly compiler
+flags; the shell's `cargo fuzz` sets `RUSTC_BOOTSTRAP=1` for its own builds
+so the pinned stable compiler accepts them, and other builds still refuse
+nightly features. AddressSanitizer needs a runtime that the stable
+toolchain lacks, so the targets run without a sanitizer: the library forbids
+unsafe code, and the targets look for panics, hangs and wrong answers.
+
+```sh
+nix develop
+cd fuzz
+cargo fuzz run --sanitizer none read_record corpus/read_record seeds/read_record -- -max_len=16384
+cargo fuzz run --sanitizer none serve corpus/serve seeds/serve -- -max_len=16384
+```
+
+Each run continues until it finds a failure or is stopped; add
+`-max_total_time=SECONDS` after `--` to limit it. libFuzzer keeps what it
+finds in the first directory, `corpus/TARGET`, and only reads `seeds/TARGET`.
+A failing input lands in `artifacts/TARGET/`; replay it with
+`cargo fuzz run --sanitizer none TARGET artifacts/TARGET/FILE`. `corpus/` and
+`artifacts/` stay local.
+
+### License check
+
+`fuzz/` is a member of the package's workspace, so it shares the package's
+`Cargo.lock`, and the license check with `--workspace` covers it, the Nix
+build's included. It is not a default member: `cargo build`, `cargo test`
+and `cargo clippy` leave it out unless given `--workspace`, and the Nix
+build never compiles it.
+
+Its `libfuzzer-sys` dependency is `(MIT OR Apache-2.0) AND NCSA`, for the
+bundled libFuzzer; `deny.toml` allows NCSA for that crate alone. The fuzz
+binaries are only built for testing and never distributed.
 
 ## NixOS integration test
 

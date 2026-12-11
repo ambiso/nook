@@ -2,7 +2,7 @@ use crate::{
     config::{
         Mount, MountSource, Profile, Result, safe_mount, valid_instance, valid_invocation_id,
     },
-    host_paths,
+    directory_completion, host_paths,
 };
 use std::{
     env,
@@ -268,6 +268,17 @@ fn supervisor_identity(profile: &Profile) -> Result<String> {
     ] {
         append(&mut supervisor_identity, key, profile.get(key)?);
     }
+    // The completion share is mounted only at start. A profile from before
+    // the option has it off.
+    append(
+        &mut supervisor_identity,
+        directory_completion::PROFILE_FLAG,
+        if profile.flag(directory_completion::PROFILE_FLAG) {
+            "1"
+        } else {
+            "0"
+        },
+    );
     append(
         &mut supervisor_identity,
         "resourceLimits",
@@ -309,6 +320,7 @@ fn restart_required(instance: &str, reason: impl std::fmt::Display) -> Result<i3
 #[cfg(test)]
 mod reload_tests {
     use super::{MountSource, Profile, reload_restart_reason, supervisor_identity};
+    use crate::directory_completion;
     use std::{fs, path::Path};
 
     fn write_profile(root: &Path) -> Profile {
@@ -341,6 +353,7 @@ mod reload_tests {
                 "portals\t0\n",
                 "inheritAppearance\t0\n",
                 "extraSystemCalls\tperf_event_open\n",
+                "directoryCompletion\t1\n",
                 "supervisorContract\t1\n",
                 "supervisorExecutable\t/nix/store/test-nook/bin/.nook-root-wrapped\n",
             ),
@@ -441,6 +454,29 @@ mod reload_tests {
 
         requested.values.remove("activation");
         assert!(reload_restart_reason(&changed, &requested).is_err());
+    }
+
+    /// The completion share is mounted only at start, so turning completion
+    /// on or off needs a restart. A profile without the flag has it off.
+    #[test]
+    fn turning_directory_completion_on_or_off_needs_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut on = write_profile(root.path());
+        on.values
+            .insert("activation".into(), "/nix/store/activation".into());
+        on.values
+            .insert("system".into(), "/nix/store/system".into());
+        let mut off = on.clone();
+        off.values
+            .insert(directory_completion::PROFILE_FLAG.into(), "0".into());
+        let mut absent = on.clone();
+        absent.values.remove(directory_completion::PROFILE_FLAG);
+
+        for (running, requested) in [(&off, &on), (&on, &off), (&absent, &on)] {
+            assert!(reload_restart_reason(running, requested).unwrap().is_some());
+        }
+        assert!(reload_restart_reason(&absent, &off).unwrap().is_none());
+        assert!(reload_restart_reason(&off, &absent).unwrap().is_none());
     }
 }
 
@@ -1523,6 +1559,31 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
                 target: "/run/host/session-bus".into(),
             });
         }
+    }
+    // The selector never completes in an ephemeral instance (it has no saved
+    // entry directory), so it gets no share; without it, the guest's socket
+    // unit fails its ConditionPathIsDirectory and never listens.
+    if profile.flag(directory_completion::PROFILE_FLAG) && !instance.starts_with("e-") {
+        // The guest's completion socket unit listens in this directory, and
+        // the selector connects from the host (`directory_completion::connect`,
+        // which never follows a link the guest puts here). The guest owns it,
+        // as it owns its home: anything it leaves here stays, and nothing
+        // here may stop the start. Only a socket from an earlier run must go,
+        // or the guest cannot listen again; removing a link removes the link
+        // itself. Whatever cannot be removed (a directory the guest put in
+        // the socket's place) only breaks the guest's own completion.
+        let directory = user_runtime.join(directory_completion::HOST_DIRECTORY);
+        as_user(profile, || {
+            fs::create_dir_all(&directory)?;
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+            let _ = fs::remove_file(directory.join(directory_completion::SOCKET));
+            Ok(())
+        })?;
+        mounts.push(Mount {
+            mode: "rw".into(),
+            source: MountSource::Path(directory.to_string_lossy().into()),
+            target: "/run/host/directory-completion".into(),
+        });
     }
     if profile.flag("inheritAppearance") && !profile.flag("portals") {
         // Keep this proxy separate from the optional host session bus: an

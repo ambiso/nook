@@ -357,6 +357,8 @@ pkgs.testers.runNixOSTest {
       };
       programs.nook.sandboxes.check = {
         stateDirectory = ".sandbox/check";
+        # Off by default; this test covers it. `pinned` keeps it off.
+        directoryCompletion = true;
         hostEnvironment = [ "NOOK_TEST_HOST_ENV" ];
         environment.NOOK_TEST_REVISION = "original";
         environment.NOOK_TEST_HOST_ENV = "static";
@@ -605,6 +607,7 @@ pkgs.testers.runNixOSTest {
       };
     };
     environment.systemPackages = [
+      pkgs.socat
       pkgs.desktop-file-utils
       urlHandler
     ]

@@ -18,4 +18,8 @@ allow = [
 # formatter rather than accepting every future EPL-2.0 dependency implicitly.
 exceptions = [
     { crate = "colored_json", allow = ["EPL-2.0"] },
+    # Only in fuzz/, which `cargo deny --workspace` checks: libFuzzer,
+    # bundled for coverage-guided testing, is NCSA. The fuzz binaries are
+    # never distributed.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
 ]
