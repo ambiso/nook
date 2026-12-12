@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod base64;
 mod completion;
 mod completion_session;
 mod portal;
