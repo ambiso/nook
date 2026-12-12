@@ -3,6 +3,7 @@
 mod completion;
 mod completion_session;
 mod portal;
+mod program_status;
 mod tui;
 mod tui_colors;
 mod usage;
@@ -543,6 +544,33 @@ fn launch(
     entry_point: EntryPoint,
     choice: entry_directory::Choice<'_>,
 ) -> Result<i32> {
+    // Tell a terminal that tracks programs (OSC 7501) while the instance
+    // starts, and keep a failed entry visible there after `nk` has exited.
+    let status = program_status::Record::new(profile.get("name")?, instance);
+    let result = enter_instance(
+        profile,
+        instance,
+        command,
+        start_if_stopped,
+        entry_point,
+        choice,
+        &status,
+    );
+    if let Err(error) = &result {
+        status.error(&error.to_string());
+    }
+    result
+}
+
+fn enter_instance(
+    profile: &Profile,
+    instance: &str,
+    command: &[String],
+    start_if_stopped: bool,
+    entry_point: EntryPoint,
+    choice: entry_directory::Choice<'_>,
+    status: &program_status::Record,
+) -> Result<i32> {
     // Refuse an unusable --cwd before starting anything, such as a new
     // ephemeral instance; entry checks it again against the running home.
     if let entry_directory::Choice::Override(value) = choice {
@@ -553,6 +581,7 @@ fn launch(
         if !start_if_stopped {
             return Err("instance is not running; omit --join to start it".into());
         }
+        status.working(&format!("Starting {} {instance}", profile.get("name")?));
         start_instance(profile, instance)?;
     }
     let boot = profile.running_instance(instance)?;
@@ -587,6 +616,9 @@ fn launch(
         enter.arg("--host-environment").arg(assignment);
     }
     enter.arg("--").args(arguments);
+    // The instance runs: drop the starting record, and an error left by an
+    // earlier failed entry. What runs inside reports for itself.
+    status.clear();
     Ok(enter.status()?.code().unwrap_or(1))
 }
 
