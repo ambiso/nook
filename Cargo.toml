@@ -17,6 +17,7 @@ name = "nk"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 colored_json = "5"

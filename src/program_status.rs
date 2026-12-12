@@ -2,7 +2,7 @@
 //! so a terminal that tracks many programs can show a tab as busy or failed.
 //! Terminals that do not implement the protocol ignore the unknown OSC.
 
-use crate::base64::base64;
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use std::io::{self, IsTerminal, Write};
 
 /// The most decoded bytes the protocol allows in `msg`.
@@ -80,7 +80,7 @@ pub fn report(state: State, id: &str, message: Option<&str>) -> String {
     }
     if let Some(message) = message {
         body.push_str(":msg=");
-        body.push_str(&base64(sanitized_message(message).as_bytes()));
+        body.push_str(&BASE64.encode(sanitized_message(message)));
     }
     format!("\x1b]7501;{body}\x1b\\")
 }
