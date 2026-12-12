@@ -1520,6 +1520,11 @@ for desktop_id, query in [
         "nk resume -v1 resumable e-0123456789abcdef",
         "ephemeral instance e-0123456789abcdef no longer exists",
     )
+    # Nor does a deleted named instance: launching it would make a new one.
+    resume_fails(
+        "nk resume -v1 resumable n-deleted",
+        "named instance n-deleted no longer exists",
+    )
     # A sandbox without resume reports nothing, even with a token.
     resume_log = "/tmp/resume-off.log"
     assert resume_terminal("sleep 10", "nk launch check -- true", resume_log) == 0

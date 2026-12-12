@@ -714,6 +714,36 @@ fn resumable_session(
     })
 }
 
+/// Why `nk resume` cannot bring an instance back, if it cannot: starting it
+/// would be another session, with a clean home. An ephemeral instance comes
+/// back only while it still runs; a named one while its saved home exists.
+/// The main instance always can.
+fn gone_instance(
+    profile: &Profile,
+    instance: &str,
+    running: impl FnOnce() -> bool,
+) -> Result<Option<String>> {
+    let kind = if instance.starts_with("e-") {
+        "ephemeral"
+    } else if instance.starts_with("n-") {
+        "named"
+    } else {
+        return Ok(None);
+    };
+    if running() {
+        return Ok(None);
+    }
+    if kind == "named"
+        && profile
+            .saved_instances()?
+            .iter()
+            .any(|saved| saved == instance)
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!("{kind} instance {instance} no longer exists")))
+}
+
 /// `nk resume -v<N>`: every released version stays readable; a newer one
 /// than this `nk` knows is refused rather than guessed at.
 fn resume_session(profiles: &[Profile], request: Resume) -> Result<i32> {
@@ -750,12 +780,12 @@ fn resume_session(profiles: &[Profile], request: Resume) -> Result<i32> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("nk resume needs a terminal".into());
     }
-    // An ephemeral instance comes back only while it still runs: starting a
-    // new one would be another session, with a clean home.
-    let ephemeral = session.instance.starts_with("e-");
-    if ephemeral && !is_running(profile, &session.instance) {
-        return Err(format!("ephemeral instance {} no longer exists", session.instance).into());
+    if let Some(gone) = gone_instance(profile, &session.instance, || {
+        is_running(profile, &session.instance)
+    })? {
+        return Err(gone.into());
     }
+    let ephemeral = session.instance.starts_with("e-");
     let mut command = vec![session.cwd.clone().unwrap_or_default()];
     command.extend(session.command.iter().cloned());
     launch(
@@ -1466,6 +1496,39 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .starts_with("nk resume -v1: invalid value 'src' for '--cwd <DIR>'")
+        );
+    }
+
+    #[test]
+    fn resume_refuses_instances_that_are_gone() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir_all(state.path().join("instances/n-kept/home")).unwrap();
+        let profile = Profile {
+            dir: PathBuf::new(),
+            values: [(
+                "state".to_owned(),
+                state.path().to_str().unwrap().to_owned(),
+            )]
+            .into(),
+            mounts: Vec::new(),
+            host_environment: Vec::new(),
+            session_rules: Vec::new(),
+            system_rules: Vec::new(),
+            pasta: Vec::new(),
+        };
+        let gone =
+            |instance: &str, running: bool| gone_instance(&profile, instance, || running).unwrap();
+        assert_eq!(gone("main", false), None);
+        assert_eq!(gone("n-kept", false), None);
+        assert_eq!(gone("n-deleted", true), None);
+        assert_eq!(
+            gone("n-deleted", false).as_deref(),
+            Some("named instance n-deleted no longer exists")
+        );
+        assert_eq!(gone("e-0123456789abcdef", true), None);
+        assert_eq!(
+            gone("e-0123456789abcdef", false).as_deref(),
+            Some("ephemeral instance e-0123456789abcdef no longer exists")
         );
     }
 

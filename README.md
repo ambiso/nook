@@ -800,7 +800,8 @@ nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]
 ```
 
 - `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
-  is started; an ephemeral one comes back only while it still runs.
+  is started; a named one comes back only while its saved home exists, an
+  ephemeral one only while it still runs.
 - `--cwd` is an absolute guest directory. If it no longer exists, `nk resume`
   fails rather than starting elsewhere. Without it, the session starts in the
   home; the saved entry directory and the host directory do not apply.
