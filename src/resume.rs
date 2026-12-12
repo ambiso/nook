@@ -135,6 +135,18 @@ pub fn ended_by_user(status: &ExitStatus) -> bool {
     !signal.is_some_and(|signal| killed.contains(&signal))
 }
 
+/// Whether the terminal should forget a session that has ended. While its
+/// instance runs, only when the user ended it. A stopped main or named
+/// instance starts again on `nk resume`, so its session stays; a stopped
+/// ephemeral instance is gone, and `nk resume` would refuse it.
+pub fn forget(instance: &str, ended_by_user: bool, running: impl FnOnce() -> bool) -> bool {
+    if running() {
+        ended_by_user
+    } else {
+        instance.starts_with("e-")
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -337,6 +349,19 @@ mod tests {
         assert!(!ended_by_user(&ExitStatus::from_raw(SIGKILL)));
         let interrupted = signal_hook::consts::signal::SIGINT;
         assert!(ended_by_user(&ExitStatus::from_raw(interrupted)));
+    }
+
+    #[test]
+    fn only_sessions_that_cannot_come_back_are_forgotten() {
+        for instance in ["main", "n-work", "e-0123456789abcdef"] {
+            assert!(forget(instance, true, || true), "{instance}");
+            assert!(!forget(instance, false, || true), "{instance}");
+        }
+        for ended_by_user in [true, false] {
+            assert!(!forget("main", ended_by_user, || false));
+            assert!(!forget("n-work", ended_by_user, || false));
+            assert!(forget("e-0123456789abcdef", ended_by_user, || false));
+        }
     }
 
     #[test]

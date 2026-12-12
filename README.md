@@ -788,8 +788,9 @@ When `nk` starts an interactive shell in such a sandbox (`nk shell dev`, or
 it tells the terminal how to come back: `nk resume -v1 dev main`, with
 `--cwd DIR` when the shell started in a guest directory. When the shell ends,
 `nk` withdraws it. Closing the terminal keeps it, and so does a session that
-ends because its instance stops (`nk stop`, a shutdown) or by SIGHUP, SIGTERM
-or SIGKILL. `nk` learns of a signal inside the sandbox only from the exit
+ends because its main or named instance stops (`nk stop`, a shutdown) or by
+SIGHUP, SIGTERM or SIGKILL. When an ephemeral instance stops, its session is
+withdrawn: it cannot come back. `nk` learns of a signal inside the sandbox only from the exit
 status, 128 plus the signal's number, so it cannot tell a shell killed that
 way from one that exits with 129, 137 or 143 itself: `exit` right after a
 command killed by SIGTERM keeps the session too.

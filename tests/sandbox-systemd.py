@@ -1506,6 +1506,27 @@ for desktop_id, query in [
         ["nk", "resume", "-v1", "resumable", "main"],
     ], (stopped, resume_reports(resume_log))
 
+    # A stopped ephemeral instance is gone, so its session is withdrawn.
+    resume_log = "/tmp/resume-ephemeral.log"
+    machine.succeed(
+        "(sleep 60 | "
+        + as_owner(
+            f"OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
+            "script --quiet --flush --return --command "
+            + shlex.quote("stty rows 24 cols 100; nk launch resumable --ephemeral")
+            + f" {resume_log}; touch /tmp/resume-ephemeral.done"
+        )
+        + ") >/dev/null 2>&1 &"
+    )
+    machine.wait_until_succeeds(f"grep -aqF ']7577;' {resume_log}")
+    time.sleep(3)
+    cli("stop resumable --all")
+    machine.wait_until_succeeds("test -e /tmp/resume-ephemeral.done")
+    reports = resume_reports(resume_log)
+    assert len(reports) == 2 and reports[1].get("clear") == "1", reports
+    assert reports[0]["argv"][:4] == ["nk", "resume", "-v1", "resumable"], reports
+    assert reports[0]["argv"][4].startswith("e-") and len(reports[0]["argv"]) == 5, reports
+
     def resume_fails(command, message):
         status, output = machine.execute(
             "sleep 5 | "
