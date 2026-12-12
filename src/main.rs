@@ -656,7 +656,10 @@ fn enter_instance(
     // a stopped instance, keeps it too.
     let session = resumable_session(profile, instance, command, entry_point, &entry.start);
     let reporter = session.as_ref().and_then(|_| {
-        resume::Reporter::new(profile.flag("resume"), env::var("OSC7577_TOKEN").ok())
+        // The running generation decides: it holds the launcher `nk resume`
+        // enters through, which an instance started before `resume` was
+        // turned on lacks until it restarts or reloads.
+        resume::Reporter::new(running.flag("resume"), env::var("OSC7577_TOKEN").ok())
     });
     if let (Some(reporter), Some(session)) = (&reporter, &session) {
         reporter.report(session);
