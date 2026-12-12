@@ -1287,7 +1287,7 @@ let
             ln -s "${icons}/share/$directory" "$out/share/$directory"
           fi
         done
-        makeWrapper ${launcher}/bin/nk "$out/bin/nk" --set NOOK_PROFILES ${catalog}
+        makeWrapper ${launcher}/bin/nk "$out/bin/nk" --set NOOK_PROFILES ${catalog}${lib.optionalString outer.stay " --set-default NOOK_STAY 1"}
         ln -s nk "$out/bin/sandbox"
         for completion in bash-completion zsh fish; do
           if [ -d "${launcher}/share/$completion" ]; then
@@ -1419,6 +1419,16 @@ in
       default = if osConfig == null then null else osConfig.time.timeZone;
       defaultText = lib.literalExpression "osConfig.time.timeZone";
       description = "Host timezone inherited by sandbox NixOS systems; set this when evaluating Home Manager outside NixOS.";
+    };
+    stay = lib.mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        After leaving an instance entered from the `nk` selector, offer to
+        return to the selector instead of exiting. Sets `NOOK_STAY=1` in the
+        `nk` wrapper unless the environment already sets it; `nk --stay` and
+        `nk --no-stay` override it.
+      '';
     };
     profiles = lib.mkOption {
       type = types.package;

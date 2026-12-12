@@ -551,6 +551,7 @@ for the host side; nixGL is optional.
 
 ```sh
 nk                                    # interactive selector
+nk --stay                             # selector again after leaving a shell
 nk launch dev                         # start or join dev's main instance
 nk launch dev --name my-project        # independent persistent instance
 nk launch dev --ephemeral              # new instance with a temporary home
@@ -607,6 +608,22 @@ letters, digits, or hyphens.
 Each profile row represents its main instance. Named and ephemeral instances
 appear beneath it. When a search matches only a child, its profile stays visible
 for context and the cursor moves among the matches.
+
+By default, leaving a shell launched from the selector exits `nk` with the
+shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
+and prints the result below the shell output. A successful exit appears in
+green and an error in red.
+
+```text
+Shell in dev n-example exited with status 3.
+Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit
+```
+
+**Enter** reopens the selector on the same instance, or on the first row if
+that instance is gone. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
+with status 0. To enable this behavior by default, set `programs.nook.stay = true`
+in Home Manager or export `NOOK_STAY=1`. Use `nk --no-stay` to turn it off for
+one run. These settings only affect the interactive selector.
 
 On wider terminals the selector shows RAM, Swap, Uptime, and CPU. RAM estimates
 the working set as `memory.current - inactive_file`, like `docker stats` on

@@ -43,6 +43,33 @@ struct Cli {
     /// a connection to the guest's completion socket, until it closes
     #[arg(long, hide = true)]
     directory_completion_bridge: bool,
+    /// After leaving an instance entered from the selector, offer to return to it
+    ///
+    /// Without --stay or --no-stay, NOOK_STAY decides: unset, empty, 0, false,
+    /// no or off mean no. Of the two flags, the last one given wins.
+    #[arg(long, overrides_with = "no_stay")]
+    stay: bool,
+    /// Exit after leaving an instance entered from the selector, even with NOOK_STAY set
+    #[arg(long, overrides_with = "stay")]
+    no_stay: bool,
+}
+
+impl Cli {
+    /// Whether bare `nk` offers the selector again after an entry ends. A flag
+    /// wins over NOOK_STAY, which `programs.nook.stay` sets in the wrapper.
+    /// clap's own `env` would count the variable as a given `--stay` and then
+    /// refuse `--no-stay` as a conflict, so the variable is read here.
+    fn stays(&self, environment: Option<&std::ffi::OsStr>) -> bool {
+        if self.stay || self.no_stay {
+            return self.stay;
+        }
+        environment.is_some_and(|value| {
+            !matches!(
+                value.to_str().map(str::to_ascii_lowercase).as_deref(),
+                Some("" | "0" | "false" | "no" | "off")
+            )
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -1068,6 +1095,30 @@ fn stop_all(profiles: &[Profile], profile: Option<&str>) -> Result<i32> {
     Ok(exit_code)
 }
 
+fn run_selector(profiles: &[Profile], stay: bool) -> Result<i32> {
+    let mut previous = None;
+    while let Some(choice) = tui::select(profiles, previous.as_ref())? {
+        let profile = &profiles[choice.profile];
+        let result = launch(
+            profile,
+            &choice.instance,
+            &[],
+            true,
+            EntryPoint::Command,
+            entry_directory::Choice::Saved,
+        );
+        if !stay {
+            return result;
+        }
+        let next = tui::exit_screen::show(profile.get("name")?, &choice.instance, &result)?;
+        if next == tui::exit_screen::Next::Quit {
+            break;
+        }
+        previous = Some(choice);
+    }
+    Ok(0)
+}
+
 fn run() -> Result<i32> {
     completion::complete();
     let cli = Cli::parse();
@@ -1091,20 +1142,11 @@ fn run() -> Result<i32> {
         eprintln!("nk: the selector closed the completion session");
         return Ok(0);
     }
+    let stay = cli.stays(env::var_os("NOOK_STAY").as_deref());
     let profiles = catalog(&cli.profiles.unwrap_or_else(default_profiles))?;
     migrate_stopped_profiles(&profiles);
     let Some(action) = cli.command else {
-        return match tui::select(&profiles)? {
-            Some(choice) => launch(
-                &profiles[choice.profile],
-                &choice.instance,
-                &[],
-                true,
-                EntryPoint::Command,
-                entry_directory::Choice::Saved,
-            ),
-            None => Ok(0),
-        };
+        return run_selector(&profiles, stay);
     };
     match action {
         Action::List(request) => {
@@ -1253,6 +1295,37 @@ mod tests {
         }
         for removed in ["join", "j"] {
             assert!(Cli::try_parse_from(["nk", removed, "dev"]).is_err());
+        }
+    }
+
+    #[test]
+    fn the_last_stay_flag_wins_over_the_environment() {
+        for (arguments, stays) in [
+            (&["--stay"][..], true),
+            (&["--no-stay"][..], false),
+            (&["--stay", "--no-stay"][..], false),
+            (&["--no-stay", "--stay"][..], true),
+        ] {
+            let cli = Cli::try_parse_from(["nk"].iter().chain(arguments)).unwrap();
+            for environment in [None, Some("1"), Some("0")] {
+                assert_eq!(
+                    cli.stays(environment.map(std::ffi::OsStr::new)),
+                    stays,
+                    "{arguments:?} with NOOK_STAY={environment:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_flag_nook_stay_decides() {
+        let cli = Cli::try_parse_from(["nk"]).unwrap();
+        assert!(!cli.stays(None));
+        for off in ["", "0", "false", "No", "OFF"] {
+            assert!(!cli.stays(Some(std::ffi::OsStr::new(off))), "{off:?}");
+        }
+        for on in ["1", "true", "yes", "on"] {
+            assert!(cli.stays(Some(std::ffi::OsStr::new(on))), "{on:?}");
         }
     }
 

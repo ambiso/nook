@@ -1149,6 +1149,70 @@ for desktop_id, query in [
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
     assert "check\tn-from-tui\trunning" in cli("list")
+
+    # With --stay, leaving the shell resets the terminal, says how it ended,
+    # and Enter reopens the selector on the row just left. A search selects
+    # n-from-tui the first time; the reopened selector has no search, so the
+    # second Enter reaches n-from-tui only if the cursor is back on it. Ctrl+D
+    # then quits with status 0. Each wait polls for a file the shell creates
+    # last.
+    from_tui_home = "/home/alice/.sandbox/check/instances/n-from-tui/home"
+
+    def wait_for(name):
+        return (
+            "for stay_attempt in $(seq 1 200); do "
+            f"test -e {from_tui_home}/{name} && break; sleep 0.1; done; sleep 1; "
+        )
+
+    machine.succeed(
+        "(sleep 1; printf '/from-tui\\r'; sleep 1; printf '\\r'; sleep 2; "
+        "printf 'printf \"\\\\033[31m\"; touch ~/stay-left; exit 3\\r'; "
+        + wait_for("stay-left")
+        + "printf '\\r'; sleep 1; printf '\\r'; sleep 2; "
+        "printf 'touch ~/stay-again; exit\\r'; "
+        + wait_for("stay-again")
+        + "printf '\\004') | "
+        + as_owner(
+            "TERM=xterm-256color timeout 60 script --quiet --return --command "
+            "'stty rows 24 cols 100; nk --stay --profiles /tmp/sandbox-tui-profiles' "
+            "/tmp/sandbox-tui-stay.log"
+        )
+    )
+    machine.succeed(f"test -e {from_tui_home}/stay-again")
+    stay_log = machine.succeed("cat /tmp/sandbox-tui-stay.log")
+    left = stay_log.index("Shell in check n-from-tui exited with status 3.")
+    red = stay_log.rindex("\x1b[31m", 0, left)
+    # script answers neither terminal query, so nk leaves the alternate
+    # screen with 1049 after waiting.
+    assert (
+        "\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
+        "\x1b[?2004l\x1b[?1l\x1b>\x1b(B\x1b[?1049$p\x1b[c\x1b[?1049l"
+        in stay_log[red:left]
+    ), stay_log[red:left]
+    assert "Enter: back to Nook" in stay_log[left:]
+    again = stay_log.index("Shell in check n-from-tui exited (status 0).", left)
+    reopened = stay_log[left:again]
+    assert "\x1b[?1049h" in reopened and "Nook" in reopened, "selector did not reopen"
+
+    # NOOK_STAY, as the wrapper sets it for programs.nook.stay, gives way to
+    # --no-stay: nk exits with the shell's status, without the exit screen.
+    machine.succeed(
+        "status=0; (sleep 1; printf '/from-tui\\r'; sleep 1; printf '\\r'; sleep 2; "
+        "printf 'touch ~/stay-off; exit 4\\r'; "
+        + wait_for("stay-off")
+        + ") | "
+        + as_owner(
+            "TERM=xterm-256color NOOK_STAY=1 timeout 60 script --quiet --return "
+            "--command 'stty rows 24 cols 100; "
+            "nk --no-stay --profiles /tmp/sandbox-tui-profiles' "
+            "/tmp/sandbox-tui-no-stay.log"
+        )
+        + " || status=$?; test $status = 4"
+    )
+    no_stay_log = machine.succeed("cat /tmp/sandbox-tui-no-stay.log")
+    assert "back to Nook" not in no_stay_log
+    machine.succeed(f"test -e {from_tui_home}/stay-off")
+
     # Tab in the entry-directory prompt completes a guest path by asking the
     # running guest: only /etc starts with "et" in the guest root.
     machine.succeed(
