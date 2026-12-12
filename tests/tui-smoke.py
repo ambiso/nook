@@ -277,7 +277,7 @@ def main():
             )
             stay_text = stay_output.decode(errors="replace")
             left = stay_text.index("Could not enter ")
-            reset = "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
+            reset = "\x1b[0m\x1b[?25h\x1b[?1047l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
             # The terminal is cooked here, so the pty adds a \r before each \n.
             assert re.search(
                 re.escape(reset) + r"\r+\n\x1b\[38;5;9mCould not enter ", stay_text

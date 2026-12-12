@@ -13,10 +13,15 @@ use std::io::{self, Write};
 /// crashed while drawing in red on the alternate screen: attributes, cursor
 /// visibility, the alternate screen, mouse reporting, bracketed paste,
 /// application cursor and keypad keys, and the line-drawing character set.
+///
+/// The alternate screen is left with 1047, not 1049: 1049 also restores the
+/// cursor saved when the selector opened, and some terminals, such as tmux,
+/// restore it even on the normal screen. The exit line would then overwrite
+/// the shell's output.
 const RESET: &str = concat!(
     "\x1b[0m",
     "\x1b[?25h",
-    "\x1b[?1049l",
+    "\x1b[?1047l",
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l",
     "\x1b[?2004l",
     "\x1b[?1l\x1b>",
@@ -92,6 +97,12 @@ pub fn show(profile: &str, instance: &str, result: &Result<i32>) -> Result<Next>
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn the_reset_leaves_the_alternate_screen_without_moving_the_cursor() {
+        assert!(RESET.contains("\x1b[?1047l"));
+        assert!(!RESET.contains("\x1b[?1049"), "{RESET:?}");
+    }
 
     #[test]
     fn the_outcome_names_the_instance_and_how_it_ended() {
