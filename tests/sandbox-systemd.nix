@@ -598,6 +598,25 @@ pkgs.testers.runNixOSTest {
           qtPortalCheck
         ];
       };
+      # Program status: bash, the shell here, is listed and reports.
+      programs.nook.sandboxes.status = {
+        gpu = false;
+        audio = false;
+        network = false;
+        shellStatus = [
+          "bash"
+          "zsh"
+          "fish"
+        ];
+      };
+      # Listed shells only: bash is not, so it starts untouched.
+      programs.nook.sandboxes.status-unlisted = {
+        persistent = false;
+        gpu = false;
+        audio = false;
+        network = false;
+        shellStatus = [ "zsh" ];
+      };
       programs.nook.sandboxes.no-appearance = {
         hostSessionBus = false;
         inheritAppearance = false;

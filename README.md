@@ -740,6 +740,33 @@ deletion is not transactional. Bind-mount sources outside the instance's saved
 directory are left alone. Main instances belong to their Nix profile and cannot be
 deleted this way; ephemeral homes disappear when stopped.
 
+### Terminal status
+
+Terminals that track several programs at once, such as
+[Rex](https://www.superlogical.com/rex/docs/build/program-status), learn what a
+program is doing through the program status protocol (OSC 7501). `nk` reports
+an instance it starts as working, `Starting dev main`, and removes that report
+once the instance runs. When starting or entering fails, it leaves an error
+with the message, so the terminal can keep showing it after `nk` has exited.
+Programs inside the sandbox that report for themselves reach the terminal
+unchanged. Terminals without the protocol ignore the reports.
+
+Interactive shells can report each command too: working with the command line
+while it runs, then done, or an error with its exit status. List the shells
+that should do this:
+
+```nix
+programs.nook.sandboxes.dev.shellStatus = [ "bash" "zsh" "fish" ];
+```
+
+Nook injects the integration when it starts the guest's `$SHELL`
+interactively without arguments, and only for a listed shell. Your own startup
+files still load: bash's `~/.bashrc` first, then the hooks; zsh's files from
+your `ZDOTDIR` or home; fish's configuration before the hooks. Leave a shell
+out when it already reports for itself; it then starts untouched. `nk shell
+dev -- -c …`, scripts and commands run without the integration. The default
+is no shells.
+
 ### Volumes and host directories
 
 Use `mounts` when an application needs storage outside its sandbox home. A

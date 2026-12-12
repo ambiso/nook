@@ -1,3 +1,5 @@
+import base64
+import re
 import shlex
 import textwrap
 import time
@@ -1194,6 +1196,104 @@ for desktop_id, query in [
     assert "check\tn-from-tui\t" not in cli("list")
     machine.succeed("test ! -e /home/alice/.sandbox/check/instances/n-from-tui")
     machine.succeed(f"grep -Fx guest-output {shared_storage}/guest-marker")
+
+    # Program status (OSC 7501): nk reports while it starts an instance and
+    # clears that once it runs; a listed shell reports each command.
+    def status_reports(status_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
+        reports = []
+        for body in re.findall(rb"\x1b\]7501;([^\x1b\x07]*)\x1b\\", raw):
+            fields = dict(pair.split("=", 1) for pair in body.decode().split(":"))
+            if "msg" in fields:
+                fields["msg"] = base64.b64decode(fields["msg"]).decode()
+            reports.append(fields)
+        return reports
+
+    def in_terminal(keys, command, status_log):
+        return machine.execute(
+            f"({keys}) | "
+            + as_owner(
+                "TERM=xterm-256color timeout 120 script --quiet --flush --return --command "
+                + shlex.quote(f"stty rows 24 cols 100; {command}")
+                + f" {status_log}"
+            )
+        )[0]
+
+    def wait_in_log(status_log, text):
+        return (
+            f"for attempt in $(seq 1 600); do grep -qF {shlex.quote(text)} {status_log} "
+            "&& break; sleep 0.1; done"
+        )
+
+    cli("launch status -- bash -c 'echo export NOOK_RC=ran > ~/.bashrc'")
+    cli("stop status")
+    status_log = "/tmp/status-shell.log"
+    assert (
+        in_terminal(
+            "sleep 1; printf 'true\\r'; printf 'false\\r'; "
+            "printf 'echo rc=$NOOK_RC\\r'; "
+            + wait_in_log(status_log, "rc=ran")
+            + "; printf 'exit\\r'; sleep 2",
+            "nk launch status",
+            status_log,
+        )
+        == 0
+    )
+    reports = status_reports(status_log)
+    assert [r for r in reports if r["id"] == "nook/status/main"] == [
+        {
+            "state": "working",
+            "id": "nook/status/main",
+            "app": "nook",
+            "msg": "Starting status main",
+        },
+        {"state": "clear", "id": "nook/status/main"},
+    ], reports
+    shell = [r for r in reports if r["id"] == "shell"]
+    assert all(r.get("app", "bash") == "bash" for r in shell), shell
+    assert [(r["state"], r.get("msg")) for r in shell[:6]] == [
+        ("working", "true"),
+        ("done", None),
+        ("working", "false"),
+        ("error", "exit status 1"),
+        ("working", "echo rc=$NOOK_RC"),
+        ("done", None),
+    ], shell
+    assert [r["state"] for r in shell[6:]] == ["working", "clear"], shell
+
+    # With arguments the shell starts untouched.
+    status_log = "/tmp/status-arguments.log"
+    assert in_terminal("sleep 5", "nk shell status -- -c 'echo plain'", status_log) == 0
+    machine.succeed(f"grep -q plain {status_log}")
+    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
+
+    # A failed entry leaves an error record behind.
+    cli("stop status")
+    status_log = "/tmp/status-error.log"
+    assert in_terminal("sleep 5", "nk launch status --join", status_log) != 0
+    assert status_reports(status_log) == [
+        {
+            "state": "error",
+            "id": "nook/status/main",
+            "app": "nook",
+            "msg": "instance is not running; omit --join to start it",
+        }
+    ]
+
+    # A shell not listed in shellStatus reports nothing itself.
+    status_log = "/tmp/status-unlisted.log"
+    assert (
+        in_terminal(
+            "sleep 1; printf 'false\\r'; printf 'echo un=$((6*7))\\r'; "
+            + wait_in_log(status_log, "un=42")
+            + "; printf 'exit\\r'; sleep 2",
+            "nk launch status-unlisted",
+            status_log,
+        )
+        == 0
+    )
+    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
+    cli("stop status-unlisted")
 
     # A template's non-persistent main home must not make named homes temporary.
     cli("launch fallback --name project -- bash -ec 'touch ~/saved'")
