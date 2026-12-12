@@ -45,6 +45,9 @@ let
     "DBUS_SYSTEM_BUS_ADDRESS"
     "NOOK_FORWARDED_ENVIRONMENT"
     "NOOK_ENTRY_DIRECTORY"
+    # The program resume token belongs to the host terminal: whoever holds it
+    # can register commands that run as the owner on the host.
+    "OSC7577_TOKEN"
   ];
   resourceLimitNames = [
     "CPU"
