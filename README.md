@@ -610,9 +610,10 @@ appear beneath it. When a search matches only a child, its profile stays visible
 for context and the cursor moves among the matches.
 
 Leaving an instance entered from the selector normally exits `nk` with the
-shell's status. With `nk --stay`, `nk` resets the terminal's colors and modes
-instead, in case the last program left them changed, and prints how the shell
-ended, in green for status 0 and in red otherwise:
+shell's status. With `nk --stay`, `nk` prints how the shell ended below its
+output, so what led to a failure stays on screen above it: in green for status
+0 and in red otherwise. Before that, it resets the terminal's colors and modes,
+in case the last program left them changed:
 
 ```text
 Shell in dev n-example exited with status 3.
