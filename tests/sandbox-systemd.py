@@ -1225,12 +1225,15 @@ for desktop_id, query in [
             "&& break; sleep 0.1; done"
         )
 
-    cli("launch status -- bash -c 'echo export NOOK_RC=ran > ~/.bashrc'")
+    # ignorespace keeps ` true` out of the history: its report must not carry
+    # the line before it, `false`, as its command line.
+    bashrc = "printf '%s\\n' 'export NOOK_RC=ran' HISTCONTROL=ignorespace > ~/.bashrc"
+    cli("launch status -- bash -c " + shlex.quote(bashrc))
     cli("stop status")
     status_log = "/tmp/status-shell.log"
     assert (
         in_terminal(
-            "sleep 1; printf 'true\\r'; printf 'false\\r'; "
+            "sleep 1; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
             "printf 'echo rc=$NOOK_RC\\r'; "
             + wait_in_log(status_log, "rc=ran")
             + "; printf 'exit\\r'; sleep 2",
@@ -1251,15 +1254,17 @@ for desktop_id, query in [
     ], reports
     shell = [r for r in reports if r["id"] == "shell"]
     assert all(r.get("app", "bash") == "bash" for r in shell), shell
-    assert [(r["state"], r.get("msg")) for r in shell[:6]] == [
+    assert [(r["state"], r.get("msg")) for r in shell[:8]] == [
         ("working", "true"),
         ("done", None),
         ("working", "false"),
         ("error", "exit status 1"),
+        ("working", None),
+        ("done", None),
         ("working", "echo rc=$NOOK_RC"),
         ("done", None),
     ], shell
-    assert [r["state"] for r in shell[6:]] == ["working", "clear"], shell
+    assert [r["state"] for r in shell[8:]] == ["working", "clear"], shell
 
     # With arguments the shell starts untouched.
     status_log = "/tmp/status-arguments.log"

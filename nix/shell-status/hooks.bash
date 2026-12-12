@@ -4,19 +4,27 @@ if [[ -r ~/.bashrc ]]; then
   . ~/.bashrc
 fi
 
+# The command line comes from the history. A line bash did not record there
+# (HISTCONTROL, HISTIGNORE, `set +o history`) leaves the newest entry as the
+# prompt saw it: then the report goes without a command line rather than with
+# an earlier one.
+__nook_status_newest() {
+  HISTTIMEFORMAT='' builtin history 1
+}
+
 __nook_status_preexec() {
   local command
-  command=$(HISTTIMEFORMAT='' builtin history 1)
-  if [[ $command =~ ^\ *[0-9]+\*?\ +(.*)$ ]]; then
-    command=${BASH_REMATCH[1]}
+  command=$(__nook_status_newest)
+  if [[ $command != "${__nook_status_seen-}" && $command =~ ^\ *[0-9]+\*?\ +(.*)$ ]]; then
+    @report@ working bash "${BASH_REMATCH[1]}"
   else
-    command=''
+    @report@ working bash
   fi
-  @report@ working bash "$command"
 }
 
 __nook_status_precmd() {
   local exit_status=$?
+  __nook_status_seen=$(__nook_status_newest)
   if [[ -n ${__nook_status_ran-} ]]; then
     __nook_status_ran=''
     case $exit_status in

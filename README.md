@@ -765,7 +765,9 @@ files still load: bash's `~/.bashrc` first, then the hooks; zsh's files from
 your `ZDOTDIR` or home; fish's configuration before the hooks. Leave a shell
 out when it already reports for itself; it then starts untouched. `nk shell
 dev -- -c …`, scripts and commands run without the integration. The default
-is no shells.
+is no shells. bash takes the command line from its history: a line it does
+not record there, through `HISTCONTROL`, `HISTIGNORE` or `set +o history`, is
+reported without one.
 
 ### Volumes and host directories
 
