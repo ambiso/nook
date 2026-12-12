@@ -1182,7 +1182,13 @@ for desktop_id, query in [
     stay_log = machine.succeed("cat /tmp/sandbox-tui-stay.log")
     left = stay_log.index("Shell in check n-from-tui exited with status 3.")
     red = stay_log.rindex("\x1b[31m", 0, left)
-    assert "\x1b[0m\x1b[?25h\x1b[?1047l" in stay_log[red:left], stay_log[red:left]
+    # script answers neither terminal query, so nk leaves the alternate
+    # screen with 1049 after waiting.
+    assert (
+        "\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"
+        "\x1b[?2004l\x1b[?1l\x1b>\x1b(B\x1b[?1049$p\x1b[c\x1b[?1049l"
+        in stay_log[red:left]
+    ), stay_log[red:left]
     assert "Enter: back to Nook" in stay_log[left:]
     again = stay_log.index("Shell in check n-from-tui exited (status 0).", left)
     reopened = stay_log[left:again]

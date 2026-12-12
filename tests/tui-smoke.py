@@ -259,17 +259,25 @@ def main():
                 ), unit
             assert select_instance(binary, profiles, environment, [("Nook", b"q")]) == 0
             # With --stay, the fake systemctl's failed start shows on the exit
-            # screen, after the terminal reset, in red. Enter reopens the
-            # selector, where q quits; Ctrl+D quits from the exit screen. Both
-            # exit with status 0. NOOK_STAY gives way to --no-stay, which exits
-            # with the launch's status and no exit screen.
+            # screen, after the terminal reset, in red. nk asks whether the
+            # alternate screen is on (DECRQM, then DA1). Answered off, as tmux
+            # does on the normal screen, nk doesn't leave it: tmux would restore
+            # the cursor the selector saved. Enter reopens the selector, where q
+            # quits; Ctrl+D quits from the exit screen. Both exit with status 0.
+            # NOOK_STAY gives way to --no-stay, which exits with the launch's
+            # status and no exit screen.
+            query = "\x1b[?1049$p\x1b[c"
             stay_output = bytearray()
             assert (
                 select_instance(
                     binary,
                     profiles,
                     environment,
-                    [("Nook", b"\r"), ("back to Nook", b"\rq")],
+                    [
+                        ("Nook", b"\r"),
+                        (query, b"\x1b[?1049;2$y\x1b[?62;22c"),
+                        ("back to Nook", b"\rq"),
+                    ],
                     stay_output,
                     ["--stay"],
                 )
@@ -277,23 +285,37 @@ def main():
             )
             stay_text = stay_output.decode(errors="replace")
             left = stay_text.index("Could not enter ")
-            reset = "\x1b[0m\x1b[?25h\x1b[?1047l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
-            # The terminal is cooked here, so the pty adds a \r before each \n.
+            reset = "\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
             assert re.search(
-                re.escape(reset) + r"\r+\n\x1b\[38;5;9mCould not enter ", stay_text
+                re.escape(reset + query) + r"\r\n\x1b\[38;5;9mCould not enter ",
+                stay_text,
             ), stay_text
             hint = stay_text.index("Enter: back to Nook", left)
             reopened = stay_text[hint + len("Enter: back to Nook") :]
             assert "\x1b[?1049h" in reopened and "Nook" in reopened, reopened
+            # Answered with DA1 only, as zellij does, nk leaves the alternate
+            # screen with 1049, which zellij needs after a crashed program.
+            unknown_output = bytearray()
             assert (
                 select_instance(
                     binary,
                     profiles,
                     environment | {"NOOK_STAY": "1"},
-                    [("Nook", b"\r"), ("back to Nook", b"\x04")],
+                    [
+                        ("Nook", b"\r"),
+                        (query, b"\x1b[?62c"),
+                        ("back to Nook", b"\x04"),
+                    ],
+                    unknown_output,
                 )
                 == 0
             )
+            unknown_text = unknown_output.decode(errors="replace")
+            assert re.search(
+                re.escape(reset + query + "\x1b[?1049l")
+                + r"\r\n\x1b\[38;5;9mCould not enter ",
+                unknown_text,
+            ), unknown_text
             no_stay_output = bytearray()
             assert (
                 select_instance(

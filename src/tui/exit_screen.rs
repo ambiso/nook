@@ -7,26 +7,123 @@ use crossterm::{
     style::Stylize,
     terminal,
 };
-use std::io::{self, Write};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::{Errno, read},
+};
+use std::{
+    io::{self, Write},
+    os::fd::AsFd,
+    time::{Duration, Instant},
+};
 
 /// Undo terminal modes a guest program may have left on, for example when it
-/// crashed while drawing in red on the alternate screen: attributes, cursor
-/// visibility, the alternate screen, mouse reporting, bracketed paste,
-/// application cursor and keypad keys, and the line-drawing character set.
-///
-/// The alternate screen is left with 1047, not 1049: 1049 also restores the
-/// cursor saved when the selector opened, and some terminals, such as tmux,
-/// restore it even on the normal screen. The exit line would then overwrite
-/// the shell's output.
+/// crashed while drawing in red: attributes, cursor visibility, mouse
+/// reporting, bracketed paste, application cursor and keypad keys, and the
+/// line-drawing character set. The alternate screen is handled apart, see
+/// [`LEAVE_ALTERNATE_SCREEN`].
 const RESET: &str = concat!(
     "\x1b[0m",
     "\x1b[?25h",
-    "\x1b[?1047l",
     "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l",
     "\x1b[?2004l",
     "\x1b[?1l\x1b>",
     "\x1b(B",
 );
+
+/// Asks whether the alternate screen is on (DECRQM for mode 1049), then for
+/// the device attributes (DA1). Every terminal answers DA1, so its reply ends
+/// the wait, also where the first question goes unanswered, as in zellij.
+const QUERY: &str = "\x1b[?1049$p\x1b[c";
+
+/// Leaves the alternate screen and restores the cursor saved on entering it.
+///
+/// Sent only when the terminal doesn't say the alternate screen is off. On
+/// the normal screen, tmux restores the cursor that the selector's 1049 saved
+/// on opening, and the exit line would overwrite the shell's output. Leaving
+/// with 1047 instead keeps the cursor where a crashed program left it in tmux,
+/// and zellij ignores 1047 entirely.
+const LEAVE_ALTERNATE_SCREEN: &str = "\x1b[?1049l";
+
+/// How long to wait for the replies to [`QUERY`] from a terminal that answers
+/// neither question.
+const QUERY_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// The most reply bytes to read; anything longer isn't an answer to [`QUERY`].
+const QUERY_LIMIT: usize = 256;
+
+/// What the terminal said about the alternate screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlternateScreen {
+    On,
+    Off,
+    Unknown,
+}
+
+/// Read the replies to [`QUERY`] so far: `None` until the DA1 reply has
+/// arrived, then what the DECRQM reply before it said, if there was one.
+fn alternate_screen(replies: &[u8]) -> Option<AlternateScreen> {
+    let mut state = AlternateScreen::Unknown;
+    let mut rest = replies;
+    while let Some(start) = rest.windows(3).position(|window| window == b"\x1b[?") {
+        let sequence = &rest[start + 3..];
+        let end = sequence
+            .iter()
+            .position(|byte| !(byte.is_ascii_digit() || *byte == b';' || *byte == b'$'))?;
+        let parameters = &sequence[..end];
+        match sequence[end] {
+            b'y' => {
+                if let Some(value) = parameters
+                    .strip_prefix(b"1049;")
+                    .and_then(|value| value.strip_suffix(b"$"))
+                {
+                    state = match value {
+                        b"1" | b"3" => AlternateScreen::On,
+                        b"2" | b"4" => AlternateScreen::Off,
+                        _ => AlternateScreen::Unknown,
+                    };
+                }
+            }
+            b'c' => return Some(state),
+            _ => (),
+        }
+        rest = &sequence[end + 1..];
+    }
+    None
+}
+
+/// Send [`QUERY`] and wait for its replies, with the terminal in raw mode.
+fn ask_alternate_screen(output: &mut impl Write) -> io::Result<AlternateScreen> {
+    write!(output, "{QUERY}")?;
+    output.flush()?;
+    let input = io::stdin();
+    let input = input.as_fd();
+    let deadline = Instant::now() + QUERY_TIMEOUT;
+    let mut replies = Vec::new();
+    let mut buffer = [0; 64];
+    while replies.len() < QUERY_LIMIT {
+        if let Some(state) = alternate_screen(&replies) {
+            return Ok(state);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(timeout) = Timespec::try_from(left) else {
+            break;
+        };
+        match poll(&mut [PollFd::new(&input, PollFlags::IN)], Some(&timeout)) {
+            Ok(0) => break,
+            Ok(_) => (),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+        match read(input, &mut buffer) {
+            Ok(0) => break,
+            Ok(count) => replies.extend_from_slice(&buffer[..count]),
+            Err(Errno::INTR | Errno::AGAIN) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(AlternateScreen::Unknown)
+}
 
 const HINT: &str = "Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit";
 
@@ -73,24 +170,27 @@ pub fn show(profile: &str, instance: &str, result: &Result<i32>) -> Result<Next>
     let (line, success) = outcome(profile, instance, result);
     let line = if success { line.green() } else { line.red() };
     let mut output = io::stdout().lock();
-    write!(output, "{RESET}\r\n{line}\r\n{}", HINT.dim())?;
-    output.flush()?;
+    write!(output, "{RESET}")?;
     terminal::enable_raw_mode()?;
-    let chosen = loop {
-        match event::read() {
-            Ok(Event::Key(key)) => {
-                if let Some(chosen) = next(key) {
-                    break Ok(chosen);
-                }
+    let chosen = (|| -> Result<Next> {
+        let leave = match ask_alternate_screen(&mut output)? {
+            AlternateScreen::Off => "",
+            AlternateScreen::On | AlternateScreen::Unknown => LEAVE_ALTERNATE_SCREEN,
+        };
+        write!(output, "{leave}\r\n{line}\r\n{}", HINT.dim())?;
+        output.flush()?;
+        loop {
+            if let Event::Key(key) = event::read()?
+                && let Some(chosen) = next(key)
+            {
+                return Ok(chosen);
             }
-            Ok(_) => (),
-            Err(error) => break Err(error),
         }
-    };
+    })();
     terminal::disable_raw_mode()?;
     write!(output, "\r\n")?;
     output.flush()?;
-    Ok(chosen?)
+    chosen
 }
 
 #[cfg(test)]
@@ -99,9 +199,29 @@ mod tests {
     use crossterm::event::KeyEvent;
 
     #[test]
-    fn the_reset_leaves_the_alternate_screen_without_moving_the_cursor() {
-        assert!(RESET.contains("\x1b[?1047l"));
+    fn the_reset_leaves_the_alternate_screen_only_when_asked() {
         assert!(!RESET.contains("\x1b[?1049"), "{RESET:?}");
+        assert!(!RESET.contains("\x1b[?1047"), "{RESET:?}");
+        assert_eq!(LEAVE_ALTERNATE_SCREEN, "\x1b[?1049l");
+    }
+
+    #[test]
+    fn the_device_attributes_end_the_replies() {
+        use AlternateScreen::*;
+        // tmux, on the normal screen and on a crashed program's alternate screen
+        assert_eq!(alternate_screen(b"\x1b[?1049;2$y\x1b[?62;22c"), Some(Off));
+        assert_eq!(alternate_screen(b"\x1b[?1049;1$y\x1b[?62;22c"), Some(On));
+        assert_eq!(alternate_screen(b"\x1b[?1049;4$y\x1b[?1;2c"), Some(Off));
+        assert_eq!(alternate_screen(b"\x1b[?1049;3$y\x1b[?1;2c"), Some(On));
+        // zellij answers only DA1; 0 means the mode is unknown
+        assert_eq!(alternate_screen(b"\x1b[?62c"), Some(Unknown));
+        assert_eq!(alternate_screen(b"\x1b[?1049;0$y\x1b[?62c"), Some(Unknown));
+        // keys typed meanwhile are skipped
+        assert_eq!(alternate_screen(b"q\x1b[?1049;2$y\r\x1b[?6c"), Some(Off));
+        // until DA1 has arrived, the answer is open
+        assert_eq!(alternate_screen(b""), None);
+        assert_eq!(alternate_screen(b"\x1b[?1049;2$y"), None);
+        assert_eq!(alternate_screen(b"\x1b[?1049;2$y\x1b[?62"), None);
     }
 
     #[test]
