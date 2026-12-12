@@ -8,8 +8,11 @@
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use clap::Parser;
 use sha2::{Digest, Sha256};
+use signal_hook::consts::signal::{SIGHUP, SIGKILL, SIGTERM};
 use std::{
     io::{self, IsTerminal, Write},
+    os::unix::process::ExitStatusExt,
+    process::ExitStatus,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -117,6 +120,19 @@ impl Reporter {
     pub fn clear(&self) {
         send(&report(std::process::id(), now(), None, &self.token));
     }
+}
+
+/// Whether an entry ended because the user ended it, so the terminal should
+/// forget it. The protocol forbids `clear` after SIGHUP, SIGTERM or the loss
+/// of the terminal: a hang-up, a shutdown or a stopped instance ends the
+/// session with such a signal, reported by the entry helper as 128 plus its
+/// number, and the session should come back.
+pub fn ended_by_user(status: &ExitStatus) -> bool {
+    let killed = [SIGHUP, SIGTERM, SIGKILL];
+    let signal = status
+        .signal()
+        .or_else(|| status.code().and_then(|code| code.checked_sub(128)));
+    !signal.is_some_and(|signal| killed.contains(&signal))
 }
 
 fn now() -> u64 {
@@ -293,6 +309,23 @@ mod tests {
         ] {
             assert!(V1::parse(&arguments(refused)).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn signals_that_end_a_session_keep_its_record() {
+        // A wait status: exit code in the high byte, or the signal number.
+        let exited = |code: i32| ExitStatus::from_raw(code << 8);
+        for code in [0, 1, 2, 127, 130, 131] {
+            assert!(ended_by_user(&exited(code)), "exit {code}");
+        }
+        for code in [129, 137, 143] {
+            assert!(!ended_by_user(&exited(code)), "exit {code}");
+        }
+        assert!(!ended_by_user(&ExitStatus::from_raw(SIGHUP)));
+        assert!(!ended_by_user(&ExitStatus::from_raw(SIGTERM)));
+        assert!(!ended_by_user(&ExitStatus::from_raw(SIGKILL)));
+        let interrupted = signal_hook::consts::signal::SIGINT;
+        assert!(ended_by_user(&ExitStatus::from_raw(interrupted)));
     }
 
     #[test]

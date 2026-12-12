@@ -1467,6 +1467,28 @@ for desktop_id, query in [
         "1",
     ]
 
+    # Stopping the instance ends the shell with SIGTERM, not by the user: the
+    # record stays for the next terminal start, so no clear.
+    resume_log = "/tmp/resume-stopped.log"
+    machine.succeed(
+        "(sleep 60 | "
+        + as_owner(
+            f"status=0; OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
+            "script --quiet --flush --return --command "
+            + shlex.quote("stty rows 24 cols 100; nk launch resumable")
+            + f" {resume_log} || status=$?; echo $status > /tmp/resume-stopped.status"
+        )
+        + ") >/dev/null 2>&1 &"
+    )
+    machine.wait_until_succeeds(f"grep -aqF ']7577;' {resume_log}")
+    time.sleep(3)
+    cli("stop resumable")
+    machine.wait_until_succeeds("test -e /tmp/resume-stopped.status")
+    stopped = machine.succeed("cat /tmp/resume-stopped.status").strip()
+    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
+        ["nk", "resume", "-v1", "resumable", "main"],
+    ], (stopped, resume_reports(resume_log))
+
     def resume_fails(command, message):
         status, output = machine.execute(
             "sleep 5 | "
