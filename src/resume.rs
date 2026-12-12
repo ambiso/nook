@@ -124,9 +124,9 @@ impl Reporter {
 
 /// Whether an entry ended because the user ended it, so the terminal should
 /// forget it. The protocol forbids `clear` after SIGHUP, SIGTERM or the loss
-/// of the terminal: a hang-up, a shutdown or a stopped instance ends the
-/// session with such a signal, reported by the entry helper as 128 plus its
-/// number, and the session should come back.
+/// of the terminal: such a signal ends the session, directly or as the entry
+/// helper's 128 plus its number, and the session should come back. A stopped
+/// instance ends it with 0; the caller checks that the instance still runs.
 pub fn ended_by_user(status: &ExitStatus) -> bool {
     let killed = [SIGHUP, SIGTERM, SIGKILL];
     let signal = status

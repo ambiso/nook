@@ -1467,8 +1467,8 @@ for desktop_id, query in [
         "1",
     ]
 
-    # Stopping the instance ends the shell with SIGTERM, not by the user: the
-    # record stays for the next terminal start, so no clear.
+    # Stopping the instance ends the shell, not the user: the record stays for
+    # the next terminal start, so no clear.
     resume_log = "/tmp/resume-stopped.log"
     machine.succeed(
         "(sleep 60 | "

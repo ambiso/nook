@@ -788,7 +788,8 @@ tells the terminal how to come back: `nk resume -v1 dev main` for a shell in
 the home, with `--cwd DIR` when the entry started in a guest directory, and
 `-- ARGV…` for a command (`nk launch dev -- htop`). When the shell or command
 ends, `nk` withdraws it. Closing the terminal keeps it, and so does a session
-ended by SIGHUP, SIGTERM or SIGKILL, such as by `nk stop` or a shutdown.
+that ends because its instance stops (`nk stop`, a shutdown) or by SIGHUP,
+SIGTERM or SIGKILL.
 Shells started with arguments, commands named by a relative path, and desktop
 launchers are not reported.
 

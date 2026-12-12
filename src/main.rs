@@ -651,9 +651,9 @@ fn enter_instance(
     status.clear();
     // Program resume (OSC 7577): tell the terminal how to bring this session
     // back, and forget it again once the user has ended it. Closing the
-    // terminal kills `nk` first, so the report outlives it, as it should; a
-    // session killed by SIGHUP, SIGTERM or SIGKILL, such as by a shutdown or
-    // a stopped instance, keeps it too.
+    // terminal kills `nk` first, so the report outlives it, as it should. A
+    // session killed by SIGHUP, SIGTERM or SIGKILL keeps it too, and so does
+    // one whose instance stopped: the entry helper then returns 0.
     let session = resumable_session(profile, instance, command, entry_point, &entry.start);
     let reporter = session.as_ref().and_then(|_| {
         // The running generation decides: it holds the launcher `nk resume`
@@ -667,6 +667,7 @@ fn enter_instance(
     let exit = enter.status();
     if let Some(reporter) = &reporter
         && exit.as_ref().map_or(true, resume::ended_by_user)
+        && is_running(profile, instance)
     {
         reporter.clear();
     }
