@@ -546,7 +546,10 @@ fn launch(
     choice: entry_directory::Choice<'_>,
 ) -> Result<i32> {
     // Tell a terminal that tracks programs (OSC 7501) while the instance
-    // starts, and keep a failed entry visible there after `nk` has exited.
+    // starts, and keep an error of `nk`'s own visible there after `nk` has
+    // exited. What fails after the hand-over to the privileged helper only
+    // returns an exit status, the same as the guest command's own, so it
+    // leaves no error.
     let status = program_status::Record::new(profile.get("name")?, instance);
     let result = enter_instance(
         profile,

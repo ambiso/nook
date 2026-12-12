@@ -746,8 +746,11 @@ Terminals that track several programs at once, such as
 [Rex](https://www.superlogical.com/rex/docs/build/program-status), learn what a
 program is doing through the program status protocol (OSC 7501). `nk` reports
 an instance it starts as working, `Starting dev main`, and removes that report
-once the instance runs. When starting or entering fails, it leaves an error
-with the message, so the terminal can keep showing it after `nk` has exited.
+once the instance runs. When `nk` fails before it hands over to the
+instance, such as when the instance doesn't start, it leaves an error with
+the message, so the terminal can keep showing it after `nk` has exited. A
+refused entry, such as cancelled authentication, and a failing command inside
+the sandbox end with their exit status and leave no error.
 Programs inside the sandbox that report for themselves reach the terminal
 unchanged. Terminals without the protocol ignore the reports.
 
