@@ -194,6 +194,9 @@ def main():
                 ]
             ),
         }
+        # Test the default behavior and ANSI colors regardless of the host shell.
+        environment.pop("NOOK_STAY", None)
+        environment.pop("NO_COLOR", None)
         cases = [
             ([("Nook", b"n"), ("template:", b"project\r")], names[0], "n-project"),
             ([("Nook", b"j\r")], names[0], "n-saved"),
@@ -267,6 +270,9 @@ def main():
             # NOOK_STAY gives way to --no-stay, which exits with the launch's
             # status and no exit screen.
             query = "\x1b[?1049$p\x1b[c"
+            # End the reply exactly at the query reader's byte limit. The last
+            # read must still be parsed, even with earlier input in the queue.
+            normal_screen = b"\x1b[?1049;2$y\x1b[?62;22c".rjust(256, b"x")
             stay_output = bytearray()
             assert (
                 select_instance(
@@ -275,7 +281,7 @@ def main():
                     environment,
                     [
                         ("Nook", b"\r"),
-                        (query, b"\x1b[?1049;2$y\x1b[?62;22c"),
+                        (query, normal_screen),
                         ("back to Nook", b"\rq"),
                     ],
                     stay_output,

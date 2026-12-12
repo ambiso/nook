@@ -609,21 +609,21 @@ Each profile row represents its main instance. Named and ephemeral instances
 appear beneath it. When a search matches only a child, its profile stays visible
 for context and the cursor moves among the matches.
 
-Leaving an instance entered from the selector normally exits `nk` with the
-shell's status. With `nk --stay`, `nk` prints how the shell ended below its
-output, so what led to a failure stays on screen above it: in green for status
-0 and in red otherwise. Before that, it resets the terminal's colors and modes,
-in case the last program left them changed:
+By default, leaving a shell launched from the selector exits `nk` with the
+shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
+and prints the result below the shell output. A successful exit appears in
+green and an error in red.
 
 ```text
 Shell in dev n-example exited with status 3.
 Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit
 ```
 
-**Enter** reopens the selector on the same row; the other keys exit `nk` with
-status 0. To make this the default, set `programs.nook.stay = true` in Home
-Manager, or `NOOK_STAY=1` in the environment; `nk --no-stay` turns it off for
-one run.
+**Enter** reopens the selector on the same instance, or on the first row if
+that instance is gone. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
+with status 0. To enable this behavior by default, set `programs.nook.stay = true`
+in Home Manager or export `NOOK_STAY=1`. Use `nk --no-stay` to turn it off for
+one run. These settings only affect the interactive selector.
 
 On wider terminals the selector shows RAM, Swap, Uptime, and CPU. RAM estimates
 the working set as `memory.current - inactive_file`, like `docker stats` on

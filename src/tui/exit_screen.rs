@@ -32,8 +32,8 @@ const RESET: &str = concat!(
 );
 
 /// Asks whether the alternate screen is on (DECRQM for mode 1049), then for
-/// the device attributes (DA1). Every terminal answers DA1, so its reply ends
-/// the wait, also where the first question goes unanswered, as in zellij.
+/// the device attributes (DA1). A DA1 reply ends the wait even on terminals
+/// that ignore the first question, such as zellij.
 const QUERY: &str = "\x1b[?1049$p\x1b[c";
 
 /// Leaves the alternate screen and restores the cursor saved on entering it.
@@ -99,13 +99,12 @@ fn ask_alternate_screen(output: &mut impl Write) -> io::Result<AlternateScreen> 
     let input = io::stdin();
     let input = input.as_fd();
     let deadline = Instant::now() + QUERY_TIMEOUT;
-    let mut replies = Vec::new();
-    let mut buffer = [0; 64];
-    while replies.len() < QUERY_LIMIT {
-        if let Some(state) = alternate_screen(&replies) {
-            return Ok(state);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
+    let mut replies = [0; QUERY_LIMIT];
+    let mut used = 0;
+    while used < replies.len() {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
         let Ok(timeout) = Timespec::try_from(left) else {
             break;
         };
@@ -115,9 +114,14 @@ fn ask_alternate_screen(output: &mut impl Write) -> io::Result<AlternateScreen> 
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
         }
-        match read(input, &mut buffer) {
+        match read(input, &mut replies[used..]) {
             Ok(0) => break,
-            Ok(count) => replies.extend_from_slice(&buffer[..count]),
+            Ok(count) => {
+                used += count;
+                if let Some(state) = alternate_screen(&replies[..used]) {
+                    return Ok(state);
+                }
+            }
             Err(Errno::INTR | Errno::AGAIN) => (),
             Err(error) => return Err(error.into()),
         }
@@ -188,7 +192,7 @@ pub fn show(profile: &str, instance: &str, result: &Result<i32>) -> Result<Next>
         }
     })();
     terminal::disable_raw_mode()?;
-    write!(output, "\r\n")?;
+    writeln!(output)?;
     output.flush()?;
     chosen
 }

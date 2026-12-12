@@ -395,16 +395,17 @@ impl NamePrompt {
     }
 }
 
-/// Run the selector. `reselect` names the profile index and instance to put
-/// the cursor on, such as the one just left; it starts on the first row if
-/// that instance is gone.
-pub fn select(profiles: &[Profile], reselect: Option<(usize, &str)>) -> Result<Option<Choice>> {
+/// Reopen on the previous instance if it still exists.
+pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<Choice>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("use nk list, or nk launch PROFILE [--ephemeral] [-- COMMAND ...]".into());
     }
     // Ratatui restores raw mode, cursor visibility and the alternate screen
     // after normal errors and panics, before a selected shell takes over.
-    ratatui::run(|terminal| {
+    // Each run wraps the current panic hook. Keep repeated visits with
+    // --stay from building up a chain of terminal restorations.
+    let hook = std::panic::take_hook();
+    let result = ratatui::run(|terminal| {
         let palette = ProfilePalette::detect();
         let profile_colors: Vec<_> = profiles
             .iter()
@@ -412,11 +413,11 @@ pub fn select(profiles: &[Profile], reselect: Option<(usize, &str)>) -> Result<O
             .collect();
         let mut monitor = UsageMonitor::default();
         let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
-        let first = reselect
-            .and_then(|(profile, instance)| {
-                visible_rows(&entries, profiles, "").iter().position(|row| {
-                    let entry = &entries[row.entry];
-                    entry.profile == profile && entry.instance == instance
+        // With no initial search, the rows follow catalog order.
+        let first = previous
+            .and_then(|last| {
+                entries.iter().position(|entry| {
+                    entry.profile == last.profile && entry.instance == last.instance
                 })
             })
             .unwrap_or(0);
@@ -818,7 +819,9 @@ pub fn select(profiles: &[Profile], reselect: Option<(usize, &str)>) -> Result<O
                 refreshed = Instant::now();
             }
         }
-    })
+    });
+    std::panic::set_hook(hook);
+    result
 }
 
 #[cfg(test)]

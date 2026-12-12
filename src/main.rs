@@ -1095,6 +1095,30 @@ fn stop_all(profiles: &[Profile], profile: Option<&str>) -> Result<i32> {
     Ok(exit_code)
 }
 
+fn run_selector(profiles: &[Profile], stay: bool) -> Result<i32> {
+    let mut previous = None;
+    while let Some(choice) = tui::select(profiles, previous.as_ref())? {
+        let profile = &profiles[choice.profile];
+        let result = launch(
+            profile,
+            &choice.instance,
+            &[],
+            true,
+            EntryPoint::Command,
+            entry_directory::Choice::Saved,
+        );
+        if !stay {
+            return result;
+        }
+        let next = tui::exit_screen::show(profile.get("name")?, &choice.instance, &result)?;
+        if next == tui::exit_screen::Next::Quit {
+            break;
+        }
+        previous = Some(choice);
+    }
+    Ok(0)
+}
+
 fn run() -> Result<i32> {
     completion::complete();
     let cli = Cli::parse();
@@ -1122,30 +1146,7 @@ fn run() -> Result<i32> {
     let profiles = catalog(&cli.profiles.unwrap_or_else(default_profiles))?;
     migrate_stopped_profiles(&profiles);
     let Some(action) = cli.command else {
-        let mut left: Option<Choice> = None;
-        loop {
-            let reselect = left.as_ref().map(|c| (c.profile, c.instance.as_str()));
-            let Some(choice) = tui::select(&profiles, reselect)? else {
-                return Ok(0);
-            };
-            let profile = &profiles[choice.profile];
-            let result = launch(
-                profile,
-                &choice.instance,
-                &[],
-                true,
-                EntryPoint::Command,
-                entry_directory::Choice::Saved,
-            );
-            if !stay {
-                return result;
-            }
-            let next = tui::exit_screen::show(profile.get("name")?, &choice.instance, &result)?;
-            if next == tui::exit_screen::Next::Quit {
-                return Ok(0);
-            }
-            left = Some(choice);
-        }
+        return run_selector(&profiles, stay);
     };
     match action {
         Action::List(request) => {
