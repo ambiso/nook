@@ -49,13 +49,15 @@ def screen(output, rows=24, columns=100):
     return "\n".join("".join(line) for line in grid)
 
 
-def select_instance(binary, profiles, environment, actions, output_log=None):
+def select_instance(
+    binary, profiles, environment, actions, output_log=None, arguments=()
+):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     output = bytearray()
     try:
         with subprocess.Popen(
-            [str(binary), "--profiles", str(profiles)],
+            [str(binary), "--profiles", str(profiles), *arguments],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -76,6 +78,15 @@ def select_instance(binary, profiles, environment, actions, output_log=None):
                             output.extend(os.read(master, 65536))
                     os.write(master, keys)
                 code = process.wait(timeout=10)
+                # Keep what was drawn after the last keys, too.
+                while select.select([master], [], [], 0)[0]:
+                    try:
+                        drained = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not drained:
+                        break
+                    output.extend(drained)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -247,6 +258,55 @@ def main():
                     unit,
                 ), unit
             assert select_instance(binary, profiles, environment, [("Nook", b"q")]) == 0
+            # With --stay, the fake systemctl's failed start shows on the exit
+            # screen, after the terminal reset, in red. Enter reopens the
+            # selector, where q quits; Ctrl+D quits from the exit screen. Both
+            # exit with status 0. NOOK_STAY gives way to --no-stay, which exits
+            # with the launch's status and no exit screen.
+            stay_output = bytearray()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [("Nook", b"\r"), ("back to Nook", b"\rq")],
+                    stay_output,
+                    ["--stay"],
+                )
+                == 0
+            )
+            stay_text = stay_output.decode(errors="replace")
+            left = stay_text.index("Could not enter ")
+            reset = "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
+            # The terminal is cooked here, so the pty adds a \r before each \n.
+            assert re.search(
+                re.escape(reset) + r"\r+\n\x1b\[38;5;9mCould not enter ", stay_text
+            ), stay_text
+            hint = stay_text.index("Enter: back to Nook", left)
+            reopened = stay_text[hint + len("Enter: back to Nook") :]
+            assert "\x1b[?1049h" in reopened and "Nook" in reopened, reopened
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment | {"NOOK_STAY": "1"},
+                    [("Nook", b"\r"), ("back to Nook", b"\x04")],
+                )
+                == 0
+            )
+            no_stay_output = bytearray()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment | {"NOOK_STAY": "1"},
+                    [("Nook", b"\r")],
+                    no_stay_output,
+                    ["--no-stay"],
+                )
+                == 1
+            )
+            assert "back to Nook" not in no_stay_output.decode(errors="replace")
             # A match should be underlined, and Backspace on an empty search
             # should make the next q quit instead of inserting it in the query.
             assert (
@@ -519,7 +579,7 @@ def main():
             for name in names:
                 shutil.rmtree(runtime / name, ignore_errors=True)
         print(
-            "CLI/TUI checks passed: --join, naming, tree search, stop, entry directories, deletion guards and cancellation"
+            "CLI/TUI checks passed: --join, naming, tree search, stop, --stay, entry directories, deletion guards and cancellation"
         )
 
 

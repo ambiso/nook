@@ -35,6 +35,7 @@ struct DeletePrompt {
 
 pub(crate) mod completion;
 mod directory_prompt;
+pub(crate) mod exit_screen;
 use completion::{guest_completion, instance_control};
 use directory_prompt::{DirectoryPrompt, Outcome};
 
@@ -394,7 +395,10 @@ impl NamePrompt {
     }
 }
 
-pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
+/// Run the selector. `reselect` names the profile index and instance to put
+/// the cursor on, such as the one just left; it starts on the first row if
+/// that instance is gone.
+pub fn select(profiles: &[Profile], reselect: Option<(usize, &str)>) -> Result<Option<Choice>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("use nk list, or nk launch PROFILE [--ephemeral] [-- COMMAND ...]".into());
     }
@@ -408,7 +412,15 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             .collect();
         let mut monitor = UsageMonitor::default();
         let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
-        let mut selection = ListState::default().with_selected(Some(0));
+        let first = reselect
+            .and_then(|(profile, instance)| {
+                visible_rows(&entries, profiles, "").iter().position(|row| {
+                    let entry = &entries[row.entry];
+                    entry.profile == profile && entry.instance == instance
+                })
+            })
+            .unwrap_or(0);
+        let mut selection = ListState::default().with_selected(Some(first));
         let mut refreshed = Instant::now();
         let mut prompt: Option<NamePrompt> = None;
         let mut deletion: Option<DeletePrompt> = None;
