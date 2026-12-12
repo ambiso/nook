@@ -1441,7 +1441,10 @@ for desktop_id, query in [
     # again for the resumed process.
     resume_log = "/tmp/resume-again.log"
     assert resume_terminal("sleep 10", shlex.join(reported), resume_log) == 0
-    machine.succeed(f"grep -q '^/etc' {resume_log}")
+    # The report precedes the output on its line; drop it before matching.
+    machine.succeed(
+        f"sed 's/\\x1b\\][^\\x1b]*\\x1b\\\\//g' {resume_log} | grep -q '^/etc'"
+    )
     machine.succeed(f"grep -q resumed-42 {resume_log}")
     assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
         reported,
