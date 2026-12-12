@@ -205,17 +205,28 @@ mod tests {
     }
 
     #[test]
-    fn mac_matches_the_protocol_test_vector() {
-        let body = "pid=74877:time=1795543200:clear=1";
-        let expected: String =
-            Sha256::digest(b"pid=74877:time=1795543200:clear=1:dummy-token-replace-me".as_slice())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-        assert_eq!(mac(body, "dummy-token-replace-me"), expected);
+    fn reports_match_the_protocol_test_vectors() {
+        // The protocol's own vectors (rev 0.6), with its test token.
+        let token = "dummy-token-replace-me";
+        let clear = "pid=74877:time=1795543200:clear=1";
+        let clear_mac = "c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
+        assert_eq!(mac(clear, token), clear_mac);
         assert_eq!(
-            report(74877, 1795543200, None, "dummy-token-replace-me"),
-            format!("\x1b]7577;{body}:mac={expected}\x1b\\")
+            report(74877, 1795543200, None, token),
+            format!("\x1b]7577;{clear}:mac={clear_mac}\x1b\\")
+        );
+        let argv = arguments(&[
+            "nvim",
+            "-S",
+            "/home/user/.local/state/nvim/sessions/8f2c1d.vim",
+        ]);
+        let body = "pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,\
+                    L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt";
+        let argv_mac = "9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b";
+        assert_eq!(mac(body, token), argv_mac);
+        assert_eq!(
+            report(74877, 1795543200, Some(&argv), token),
+            format!("\x1b]7577;{body}:mac={argv_mac}\x1b\\")
         );
     }
 
