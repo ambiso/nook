@@ -1420,7 +1420,7 @@ for desktop_id, query in [
             )
         )[0]
 
-    # A command: reported with its directory and argv, cleared when it ends.
+    # A command is never reported: the terminal would run it again.
     resume_log = "/tmp/resume-command.log"
     assert (
         resume_terminal(
@@ -1431,25 +1431,42 @@ for desktop_id, query in [
         == 0
     )
     machine.succeed(f"grep -q resumed-42 {resume_log}")
+    assert resume_reports(resume_log) == []
+
+    # A shell in a guest directory: reported with --cwd, cleared on exit.
+    shell_keys = (
+        "sleep 3; printf 'echo dir-$PWD-$((6*7))\\r'; sleep 3; printf 'exit\\r'; sleep 2"
+    )
+    resume_log = "/tmp/resume-cwd.log"
+    assert resume_terminal(shell_keys, "nk launch resumable --cwd /etc", resume_log) == 0
+    machine.succeed(f"grep -q dir-/etc-42 {resume_log}")
     reports = resume_reports(resume_log)
-    reported = ["nk", "resume", "-v1", "resumable", "main", "--cwd", "/etc", "--"]
-    reported += ["bash", "-c", "pwd; echo resumed-$((6*7))"]
+    reported = ["nk", "resume", "-v1", "resumable", "main", "--cwd", "/etc"]
     assert [r.get("argv", r.get("clear")) for r in reports] == [reported, "1"], reports
     assert all(r["pid"] == reports[0]["pid"] for r in reports), reports
 
     # Running what was reported brings the same session back, and reports it
     # again for the resumed process.
     resume_log = "/tmp/resume-again.log"
-    assert resume_terminal("sleep 10", shlex.join(reported), resume_log) == 0
-    # The report precedes the output on its line; drop it before matching.
-    machine.succeed(
-        f"sed 's/\\x1b\\][^\\x1b]*\\x1b\\\\//g' {resume_log} | grep -q '^/etc'"
-    )
-    machine.succeed(f"grep -q resumed-42 {resume_log}")
+    assert resume_terminal(shell_keys, shlex.join(reported), resume_log) == 0
+    machine.succeed(f"grep -q dir-/etc-42 {resume_log}")
     assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
         reported,
         "1",
     ]
+
+    # nk resume still runs a command after --, and reports nothing for it.
+    resume_log = "/tmp/resume-argv.log"
+    assert (
+        resume_terminal(
+            "sleep 10",
+            shlex.join(reported + ["--", "bash", "-c", "echo argv-$PWD-$((6*7))"]),
+            resume_log,
+        )
+        == 0
+    )
+    machine.succeed(f"grep -q argv-/etc-42 {resume_log}")
+    assert resume_reports(resume_log) == []
 
     # An interactive shell in the home: no --cwd and no command.
     resume_log = "/tmp/resume-shell.log"

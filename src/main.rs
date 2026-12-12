@@ -675,8 +675,11 @@ fn enter_instance(
 }
 
 /// The `nk resume -v1` arguments that bring an entry back, if it can come
-/// back: an interactive shell, a command whose program the protocol can name,
-/// or a resumed session. Desktop entries and shells given arguments cannot.
+/// back: an interactive shell, entered directly or resumed. A command is
+/// never reported: a terminal reruns a resumed command after a restart, and
+/// one interrupted by closing the terminal (a push, a migration) may not be
+/// safe to run twice. Desktop entries and shells given arguments are not
+/// reported either.
 fn resumable_session(
     profile: &Profile,
     instance: &str,
@@ -686,32 +689,23 @@ fn resumable_session(
 ) -> Option<resume::V1> {
     use entry_directory::Start;
     let directory = |path: &Path| entry_directory::valid_guest_path(path).map(str::to_owned);
-    let (cwd, command) = match entry_point {
+    let cwd = match entry_point {
         EntryPoint::Desktop => return None,
-        EntryPoint::Shell if !command.is_empty() => return None,
-        EntryPoint::Resume => {
-            let (cwd, command) = command.split_first()?;
-            ((!cwd.is_empty()).then(|| cwd.clone()), command.to_vec())
-        }
-        EntryPoint::Command | EntryPoint::Shell => {
-            let cwd = match start {
-                Start::Home => None,
-                Start::Working(path) | Start::Configured(path) => Some(directory(path)?),
-            };
-            (cwd, command.to_vec())
-        }
+        EntryPoint::Resume => match command {
+            [cwd] => (!cwd.is_empty()).then(|| cwd.clone()),
+            _ => return None,
+        },
+        EntryPoint::Command | EntryPoint::Shell if !command.is_empty() => return None,
+        EntryPoint::Command | EntryPoint::Shell => match start {
+            Start::Home => None,
+            Start::Working(path) | Start::Configured(path) => Some(directory(path)?),
+        },
     };
-    if command
-        .first()
-        .is_some_and(|program| !resume::valid_program(program))
-    {
-        return None;
-    }
     Some(resume::V1 {
         profile: profile.get("name").ok()?.to_owned(),
         instance: instance.to_owned(),
         cwd,
-        command,
+        command: Vec::new(),
     })
 }
 
@@ -1556,17 +1550,13 @@ mod tests {
             Some(text(&["dev", "n-x"]))
         );
         assert_eq!(
+            session(&[], EntryPoint::Command, &configured),
+            Some(text(&["dev", "n-x", "--cwd", "/etc/nixos"]))
+        );
+        // Commands are never reported: a terminal would rerun them.
+        assert_eq!(
             session(&["htop", "-d", "5"], EntryPoint::Command, &configured),
-            Some(text(&[
-                "dev",
-                "n-x",
-                "--cwd",
-                "/etc/nixos",
-                "--",
-                "htop",
-                "-d",
-                "5"
-            ]))
+            None
         );
         assert_eq!(
             session(
@@ -1577,8 +1567,12 @@ mod tests {
             Some(text(&["dev", "n-x", "--cwd", "/home/me/src"]))
         );
         assert_eq!(
+            session(&["/srv"], EntryPoint::Resume, &Start::Home),
+            Some(text(&["dev", "n-x", "--cwd", "/srv"]))
+        );
+        assert_eq!(
             session(&["/srv", "vim"], EntryPoint::Resume, &Start::Home),
-            Some(text(&["dev", "n-x", "--cwd", "/srv", "--", "vim"]))
+            None
         );
         assert_eq!(
             session(&[""], EntryPoint::Resume, &Start::Home),

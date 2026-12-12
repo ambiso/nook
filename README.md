@@ -783,15 +783,17 @@ It is off by default; turn it on per sandbox:
 programs.nook.sandboxes.dev.resume = true;
 ```
 
-When `nk` enters such a sandbox on a terminal that gave it a resume token, it
-tells the terminal how to come back: `nk resume -v1 dev main` for a shell in
-the home, with `--cwd DIR` when the entry started in a guest directory, and
-`-- ARGV…` for a command (`nk launch dev -- htop`). When the shell or command
-ends, `nk` withdraws it. Closing the terminal keeps it, and so does a session
-that ends because its instance stops (`nk stop`, a shutdown) or by SIGHUP,
-SIGTERM or SIGKILL.
-Shells started with arguments, commands named by a relative path, and desktop
-launchers are not reported.
+When `nk` starts an interactive shell in such a sandbox (`nk shell dev`, or
+`nk launch dev` without a command) on a terminal that gave it a resume token,
+it tells the terminal how to come back: `nk resume -v1 dev main`, with
+`--cwd DIR` when the shell started in a guest directory. When the shell ends,
+`nk` withdraws it. Closing the terminal keeps it, and so does a session that
+ends because its instance stops (`nk stop`, a shutdown) or by SIGHUP, SIGTERM
+or SIGKILL.
+Commands (`nk launch dev -- make`) are never reported: the terminal would run
+them again after a restart, and one interrupted by closing the terminal may
+not be safe to run twice. Shells started with arguments and desktop launchers
+are not reported either.
 
 `nk resume` is the command terminals save, so its arguments are versioned and
 a version never changes:
@@ -808,7 +810,8 @@ nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]
   home; the saved entry directory and the host directory do not apply.
 - `ARGV` runs as the program and its arguments, each one argument, as with
   `nk launch -- …`; its first word is a command name or an absolute path.
-  Without it, the shell starts.
+  Without it, the shell starts. `nk` never reports a command itself, and a
+  session resumed with `ARGV` is not reported again.
 - It needs a terminal, and refuses sandboxes without `resume` and versions it
   does not know.
 

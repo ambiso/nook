@@ -1077,9 +1077,10 @@ let
           description = ''
             Let terminals that implement the program resume protocol
             (OSC 7577) bring this sandbox's sessions back after they restart:
-            `nk` reports `nk resume -v1 …` for each interactive entry, and
-            `nk resume` re-enters it. Off, `nk resume` refuses the sandbox and
-            nothing is reported.
+            `nk` reports `nk resume -v1 …` for each interactive shell, and
+            `nk resume` re-enters it. Commands are never reported, since a
+            terminal would run them again. Off, `nk resume` refuses the
+            sandbox and nothing is reported.
           '';
         };
         exportDesktopEntries = lib.mkOption {
