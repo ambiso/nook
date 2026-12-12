@@ -20,6 +20,9 @@ pub const VERSIONS: &[u32] = &[1];
 /// included. A longer command is cleared rather than left half-registered.
 const REPORT_LIMIT: usize = 2048;
 
+/// The most `argv` elements every terminal must accept.
+const ARGUMENT_LIMIT: usize = 64;
+
 /// `nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV…]`. Frozen: a change
 /// to what these arguments mean or accept is a new version.
 #[derive(Parser, Debug, PartialEq, Eq)]
@@ -153,11 +156,17 @@ pub fn report(pid: u32, time: u64, argv: Option<&[String]>, token: &str) -> Stri
     format!("\x1b]7577;{body}:mac={mac}\x1b\\")
 }
 
-/// A report the terminal must accept: a command too long for that clears the
-/// record instead of leaving an older one in place.
+/// A report the terminal must accept: a command it could reject, because it
+/// is too long, has more than 64 arguments or an argument with a control
+/// character (U+0000 to U+001F, U+007F, U+0080 to U+009F), clears the record
+/// instead of leaving an older one in place.
 fn bounded_report(pid: u32, time: u64, argv: &[String], token: &str) -> String {
+    let reportable = argv.len() <= ARGUMENT_LIMIT
+        && !argv
+            .iter()
+            .any(|argument| argument.chars().any(char::is_control));
     let sequence = report(pid, time, Some(argv), token);
-    if sequence.len() <= REPORT_LIMIT {
+    if reportable && sequence.len() <= REPORT_LIMIT {
         sequence
     } else {
         report(pid, time, None, token)
@@ -219,11 +228,22 @@ mod tests {
             bounded_report(1, 2, &short, token),
             report(1, 2, Some(&short), token)
         );
+        let clear = report(1, 2, None, token);
         let long = vec!["x".repeat(1500)];
+        assert_eq!(bounded_report(1, 2, &long, token), clear);
+        // As many arguments as every terminal accepts, and one more.
+        let most = vec!["x".to_owned(); 64];
         assert_eq!(
-            bounded_report(1, 2, &long, token),
-            report(1, 2, None, token)
+            bounded_report(1, 2, &most, token),
+            report(1, 2, Some(&most), token)
         );
+        let too_many = vec!["x".to_owned(); 65];
+        assert_eq!(bounded_report(1, 2, &too_many, token), clear);
+        // A control character anywhere, not only in the program.
+        for control in ["\n", "\t", "\u{7f}", "\u{85}", "\u{9f}"] {
+            let argv = arguments(&["bash", "-c", &format!("echo a{control}echo b")]);
+            assert_eq!(bounded_report(1, 2, &argv, token), clear, "{control:?}");
+        }
     }
 
     #[test]
