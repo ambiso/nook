@@ -1300,6 +1300,95 @@ for desktop_id, query in [
     assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
     cli("stop status-unlisted")
 
+    # Starship, set up the usual way in each shell, must still draw its prompt
+    # with the exit status the command left: the hooks keep the user's own.
+    # The prompt prints a marker and that status, so the stream shows each
+    # prompt in order with the reports.
+    starship_toml = textwrap.dedent(
+        """\
+        add_newline = false
+        format = "<starship $status$character"
+        [status]
+        disabled = false
+        format = "st=$status "
+        [character]
+        success_symbol = "ok>"
+        error_symbol = "err>"
+        """
+    )
+    prompt_or_report = re.compile(
+        rb"<starship (st=\d+ )?(ok|err)>|\x1b\]7501;([^\x1b\x07]*)\x1b\\"
+    )
+
+    def prompts_and_reports(status_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
+        events = []
+        for match in prompt_or_report.finditer(raw):
+            if match[3] is None:
+                event = ("prompt", match[0].decode())
+            else:
+                fields = dict(p.split("=", 1) for p in match[3].decode().split(":"))
+                if fields["id"] != "shell":
+                    continue
+                message = fields.get("msg")
+                if message is not None:
+                    message = base64.b64decode(message).decode()
+                event = (fields["state"], message, fields.get("app"))
+            # A line editor may draw the same prompt again while it waits.
+            if not events or events[-1] != event:
+                events.append(event)
+        return events
+
+    for sandbox, shell, rc_file, rc_line in [
+        ("status", "bash", ".bashrc", 'eval "$(starship init bash)"'),
+        ("status-zsh", "zsh", ".zshrc", 'eval "$(starship init zsh)"'),
+        (
+            "status-fish",
+            "fish",
+            ".config/fish/config.fish",
+            "starship init fish | source",
+        ),
+    ]:
+        setup = (
+            "mkdir -p ~/.config/fish && "
+            f"printf '%s' {shlex.quote(starship_toml)} > ~/.config/starship.toml && "
+            f"printf '%s\\n' {shlex.quote(rc_line)} > ~/{rc_file}"
+        )
+        cli(f"launch {sandbox} -- bash -c " + shlex.quote(setup))
+        status_log = f"/tmp/status-starship-{shell}.log"
+        assert (
+            in_terminal(
+                "sleep 2; printf 'true\\r'; sleep 1; printf 'false\\r'; sleep 1; "
+                # One command for all three shells; the typed line lacks
+                # its output, `sum42`.
+                "printf '%s\\r' 'printf %s%s su m42'; "
+                + wait_in_log(status_log, "sum42")
+                + "; sleep 1; printf 'exit\\r'; sleep 2",
+                f"nk launch {sandbox}",
+                status_log,
+            )
+            == 0
+        )
+        ok, failed = "<starship ok>", "<starship st=1 err>"
+        # fish runs its postexec event for `exit` too, before fish_exit.
+        exited = [("done", None, shell)] if shell == "fish" else []
+        assert prompts_and_reports(status_log) == [
+            ("prompt", ok),
+            ("working", "true", shell),
+            ("done", None, shell),
+            ("prompt", ok),
+            ("working", "false", shell),
+            ("error", "exit status 1", shell),
+            ("prompt", failed),
+            ("working", "printf %s%s su m42", shell),
+            ("done", None, shell),
+            ("prompt", ok),
+            ("working", "exit", shell),
+            *exited,
+            ("clear", None, None),
+        ], (shell, prompts_and_reports(status_log))
+        cli(f"stop {sandbox}")
+
     # A template's non-persistent main home must not make named homes temporary.
     cli("launch fallback --name project -- bash -ec 'touch ~/saved'")
     cli("stop fallback --name project")

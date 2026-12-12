@@ -603,11 +603,31 @@ pkgs.testers.runNixOSTest {
         gpu = false;
         audio = false;
         network = false;
+        # The test sets Starship up in bash too, after the plain shell.
+        packages = [ pkgs.starship ];
         shellStatus = [
           "bash"
           "zsh"
           "fish"
         ];
+      };
+      # zsh and fish with Starship as their prompt: the hooks must leave it
+      # drawn, with the exit status it would see without them.
+      programs.nook.sandboxes.status-zsh = {
+        gpu = false;
+        audio = false;
+        network = false;
+        shell = p: p.zsh;
+        packages = [ pkgs.starship ];
+        shellStatus = [ "zsh" ];
+      };
+      programs.nook.sandboxes.status-fish = {
+        gpu = false;
+        audio = false;
+        network = false;
+        shell = p: p.fish;
+        packages = [ pkgs.starship ];
+        shellStatus = [ "fish" ];
       };
       # Listed shells only: bash is not, so it starts untouched.
       programs.nook.sandboxes.status-unlisted = {
