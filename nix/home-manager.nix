@@ -588,6 +588,23 @@ let
       '';
       shellEntry =
         if cfg.shellStatus == [ ] then "${lib.getExe shellPackage}" else "${shellLauncher}";
+      # `nk resume -v1` (program resume protocol) enters through this. The
+      # helper starts it in the home; the directory a terminal saved must
+      # still exist, with no fallback, as the protocol asks. Then the saved
+      # command runs, each argument as one, or the interactive shell.
+      resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
+        set -u
+        directory=$1
+        shift
+        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
+          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
+          exit 1
+        fi
+        if (($# > 0)); then
+          exec -- "$@"
+        fi
+        exec ${shellEntry}
+      '';
 
       desktopLauncher = pkgs.writeShellScript "nook-launch-desktop-${name}" ''
         set -eu
@@ -859,6 +876,11 @@ let
             );
             portalAppId = "eu.ambiso.sandbox.profile_${lib.replaceStrings [ "-" ] [ "_" ] name}";
           }
+          // lib.optionalAttrs cfg.resume {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            resume = 1;
+            resumeLauncher = resumeLauncher;
+          }
           // lib.optionalAttrs cfg.directoryCompletion {
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
@@ -1048,6 +1070,17 @@ let
           type = types.str;
           default = "";
           description = "Append to the displayed application name while preserving its desktop ID.";
+        };
+        resume = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let terminals that implement the program resume protocol
+            (OSC 7577) bring this sandbox's sessions back after they restart:
+            `nk` reports `nk resume -v1 …` for each interactive entry, and
+            `nk resume` re-enters it. Off, `nk resume` refuses the sandbox and
+            nothing is reported.
+          '';
         };
         exportDesktopEntries = lib.mkOption {
           type = types.bool;

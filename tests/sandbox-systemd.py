@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import re
 import shlex
 import textwrap
@@ -1388,6 +1389,128 @@ for desktop_id, query in [
             ("clear", None, None),
         ], (shell, prompts_and_reports(status_log))
         cli(f"stop {sandbox}")
+
+    # Program resume (OSC 7577): nk reports how to bring a session back,
+    # signed with the terminal's token, and clears that when the user ends it.
+    resume_token = "abcdefghijklmnopqrstuv"
+
+    def resume_reports(resume_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {resume_log}"))
+        reports = []
+        for body in re.findall(rb"\x1b\]7577;([^\x1b\x07]*)\x1b\\", raw):
+            body = body.decode()
+            signed, mac = body.rsplit(":mac=", 1)
+            assert mac == hashlib.sha256(f"{signed}:{resume_token}".encode()).hexdigest(), body
+            fields = dict(pair.split("=", 1) for pair in signed.split(":"))
+            if "argv" in fields:
+                fields["argv"] = [
+                    base64.b64decode(part).decode() for part in fields["argv"].split(",")
+                ]
+            reports.append(fields)
+        return reports
+
+    def resume_terminal(keys, command, resume_log):
+        return machine.execute(
+            f"({keys}) | "
+            + as_owner(
+                f"OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
+                "script --quiet --flush --return --command "
+                + shlex.quote(f"stty rows 24 cols 100; {command}")
+                + f" {resume_log}"
+            )
+        )[0]
+
+    # A command: reported with its directory and argv, cleared when it ends.
+    resume_log = "/tmp/resume-command.log"
+    assert (
+        resume_terminal(
+            "sleep 10",
+            "nk launch resumable --cwd /etc -- bash -c 'pwd; echo resumed-$((6*7))'",
+            resume_log,
+        )
+        == 0
+    )
+    machine.succeed(f"grep -q resumed-42 {resume_log}")
+    reports = resume_reports(resume_log)
+    reported = ["nk", "resume", "-v1", "resumable", "main", "--cwd", "/etc", "--"]
+    reported += ["bash", "-c", "pwd; echo resumed-$((6*7))"]
+    assert [r.get("argv", r.get("clear")) for r in reports] == [reported, "1"], reports
+    assert all(r["pid"] == reports[0]["pid"] for r in reports), reports
+
+    # Running what was reported brings the same session back, and reports it
+    # again for the resumed process.
+    resume_log = "/tmp/resume-again.log"
+    assert resume_terminal("sleep 10", shlex.join(reported), resume_log) == 0
+    machine.succeed(f"grep -q '^/etc' {resume_log}")
+    machine.succeed(f"grep -q resumed-42 {resume_log}")
+    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
+        reported,
+        "1",
+    ]
+
+    # An interactive shell in the home: no --cwd and no command.
+    resume_log = "/tmp/resume-shell.log"
+    assert (
+        resume_terminal(
+            "sleep 3; printf 'echo shell-$((6*7))\\r'; sleep 3; printf 'exit\\r'; sleep 2",
+            "nk launch resumable",
+            resume_log,
+        )
+        == 0
+    )
+    machine.succeed(f"grep -q shell-42 {resume_log}")
+    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
+        ["nk", "resume", "-v1", "resumable", "main"],
+        "1",
+    ]
+
+    def resume_fails(command, message):
+        status, output = machine.execute(
+            "sleep 5 | "
+            + as_owner(
+                f"OSC7577_TOKEN={resume_token} script --quiet --return --command "
+                + shlex.quote(command + " 2>&1")
+                + " /dev/null"
+            )
+        )
+        assert status != 0 and message in output, (command, status, output)
+
+    # A saved directory that is gone fails instead of starting elsewhere.
+    resume_fails(
+        "nk resume -v1 resumable main --cwd /nonexistent",
+        "cannot resume in /nonexistent",
+    )
+    # Only sandboxes with resume on, only versions this nk knows, and only the
+    # v1 grammar.
+    resume_fails(
+        "nk resume -v1 check main",
+        "resume is turned off for check (programs.nook.sandboxes.check.resume)",
+    )
+    resume_fails(
+        "nk resume -v2 resumable main",
+        "-v2 is not supported by this nk (supported: -v1)",
+    )
+    resume_fails("nk resume -v1 resumable main --cwd etc", "--cwd <DIR>")
+    resume_fails(
+        "nk resume -v1 resumable e-0123456789abcdef",
+        "ephemeral instance e-0123456789abcdef no longer exists",
+    )
+    # A sandbox without resume reports nothing, even with a token.
+    resume_log = "/tmp/resume-off.log"
+    assert resume_terminal("sleep 10", "nk launch check -- true", resume_log) == 0
+    assert resume_reports(resume_log) == []
+    # The token never reaches the guest.
+    resume_log = "/tmp/resume-token.log"
+    assert (
+        resume_terminal(
+            "sleep 10",
+            "nk launch resumable -- bash -c 'echo token=${OSC7577_TOKEN-unset}'",
+            resume_log,
+        )
+        == 0
+    )
+    machine.succeed(f"grep -q token=unset {resume_log}")
+    cli("stop resumable")
 
     # A template's non-persistent main home must not make named homes temporary.
     cli("launch fallback --name project -- bash -ec 'touch ~/saved'")

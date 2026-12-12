@@ -1,0 +1,289 @@
+//! Program resume (OSC 7577): tell the terminal how to bring a session back
+//! after the terminal restarts, and `nk resume`, the command it runs then.
+//!
+//! The command line terminals save is an interface that must keep working:
+//! `nk resume -v<N>` names the version of everything after it, each version
+//! has its own parser below, and a version once released is never changed.
+
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use clap::Parser;
+use sha2::{Digest, Sha256};
+use std::{
+    io::{self, IsTerminal, Write},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// The versions this `nk` reads, newest last.
+pub const VERSIONS: &[u32] = &[1];
+
+/// The shortest report every terminal must accept, in bytes, sequence
+/// included. A longer command is cleared rather than left half-registered.
+const REPORT_LIMIT: usize = 2048;
+
+/// `nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV…]`. Frozen: a change
+/// to what these arguments mean or accept is a new version.
+#[derive(Parser, Debug, PartialEq, Eq)]
+#[command(name = "nk resume -v1", disable_version_flag = true)]
+pub struct V1 {
+    /// The profile, as in the catalog
+    pub profile: String,
+    /// main, n-NAME or e-ID
+    #[arg(value_parser = crate::parse_instance)]
+    pub instance: String,
+    /// The absolute guest directory to start in; it must exist
+    #[arg(long, value_name = "DIR", value_parser = parse_directory)]
+    pub cwd: Option<String>,
+    /// The program to run and its arguments; without them, the shell
+    #[arg(last = true, value_name = "ARGV")]
+    pub command: Vec<String>,
+}
+
+impl V1 {
+    pub fn parse(arguments: &[String]) -> std::result::Result<Self, clap::Error> {
+        let request = Self::try_parse_from(
+            std::iter::once("nk resume -v1").chain(arguments.iter().map(String::as_str)),
+        )?;
+        if let Some(program) = request.command.first()
+            && !valid_program(program)
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ValueValidation,
+                format!(
+                    "the program must be a command name or an absolute path, not {program:?}\n"
+                ),
+            ));
+        }
+        Ok(request)
+    }
+
+    /// The arguments after `-v1` that bring this session back.
+    pub fn arguments(&self) -> Vec<String> {
+        let mut arguments = vec![self.profile.clone(), self.instance.clone()];
+        if let Some(directory) = &self.cwd {
+            arguments.extend(["--cwd".to_owned(), directory.clone()]);
+        }
+        if !self.command.is_empty() {
+            arguments.push("--".to_owned());
+            arguments.extend(self.command.iter().cloned());
+        }
+        arguments
+    }
+}
+
+fn parse_directory(value: &str) -> std::result::Result<String, String> {
+    match nook::entry_directory::valid_guest_path(std::path::Path::new(value)) {
+        Some(text) if text == value => Ok(value.to_owned()),
+        _ => Err("use an absolute guest path without `..` or control characters".into()),
+    }
+}
+
+/// The protocol's rule for the program: a command name looked up on PATH, or
+/// an absolute path. Nothing relative to a directory, and never an option.
+pub fn valid_program(program: &str) -> bool {
+    !program.is_empty()
+        && !program.starts_with('-')
+        && (program.starts_with('/') || !program.contains('/'))
+        && !program.chars().any(char::is_control)
+}
+
+/// Reports for one `nk` process, when the profile allows resuming and the
+/// terminal gave `nk` a token. Nothing is reported otherwise.
+pub struct Reporter {
+    token: String,
+}
+
+impl Reporter {
+    pub fn new(enabled: bool, token: Option<String>) -> Option<Self> {
+        let token = token.filter(|token| valid_token(token))?;
+        (enabled && io::stdout().is_terminal()).then_some(Self { token })
+    }
+
+    /// Register `nk resume -v1 <arguments>` for this process.
+    pub fn report(&self, session: &V1) {
+        let mut argv = vec!["nk".to_owned(), "resume".to_owned(), "-v1".to_owned()];
+        argv.extend(session.arguments());
+        send(&bounded_report(
+            std::process::id(),
+            now(),
+            &argv,
+            &self.token,
+        ));
+    }
+
+    /// The user ended the session: the terminal forgets it.
+    pub fn clear(&self) {
+        send(&report(std::process::id(), now(), None, &self.token));
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+// Best effort: whether the terminal stores the report never changes what
+// `nk` does.
+fn send(sequence: &str) {
+    let mut output = io::stdout();
+    let _ = output.write_all(sequence.as_bytes());
+    let _ = output.flush();
+}
+
+/// The protocol's token: 22 to 64 of `[A-Za-z0-9_-]`.
+fn valid_token(token: &str) -> bool {
+    (22..=64).contains(&token.len())
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// `ESC ] 7577 ; pid=…:time=…:argv=…|clear=1:mac=… ESC \`
+pub fn report(pid: u32, time: u64, argv: Option<&[String]>, token: &str) -> String {
+    let mut body = format!("pid={pid}:time={time}");
+    match argv {
+        Some(argv) => {
+            let encoded: Vec<String> = argv.iter().map(|part| BASE64.encode(part)).collect();
+            body.push_str(":argv=");
+            body.push_str(&encoded.join(","));
+        }
+        None => body.push_str(":clear=1"),
+    }
+    let mac = mac(&body, token);
+    format!("\x1b]7577;{body}:mac={mac}\x1b\\")
+}
+
+/// A report the terminal must accept: a command too long for that clears the
+/// record instead of leaving an older one in place.
+fn bounded_report(pid: u32, time: u64, argv: &[String], token: &str) -> String {
+    let sequence = report(pid, time, Some(argv), token);
+    if sequence.len() <= REPORT_LIMIT {
+        sequence
+    } else {
+        report(pid, time, None, token)
+    }
+}
+
+/// SHA-256 over the body before `:mac=`, a colon and the token, in lowercase
+/// hex. Plain SHA-256, not an HMAC, as the protocol defines it.
+fn mac(body: &str, token: &str) -> String {
+    let digest = Sha256::digest(format!("{body}:{token}").as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(text: &[&str]) -> Vec<String> {
+        text.iter().map(|&part| part.to_owned()).collect()
+    }
+
+    #[test]
+    fn mac_matches_the_protocol_test_vector() {
+        let body = "pid=74877:time=1795543200:clear=1";
+        let expected: String =
+            Sha256::digest(b"pid=74877:time=1795543200:clear=1:dummy-token-replace-me".as_slice())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+        assert_eq!(mac(body, "dummy-token-replace-me"), expected);
+        assert_eq!(
+            report(74877, 1795543200, None, "dummy-token-replace-me"),
+            format!("\x1b]7577;{body}:mac={expected}\x1b\\")
+        );
+    }
+
+    #[test]
+    fn reports_encode_each_argument() {
+        let argv = arguments(&["nk", "resume", "-v1", "dev", "main", "--", "a b", ""]);
+        let sequence = report(7, 9, Some(&argv), "abcdefghijklmnopqrstuv");
+        let body = sequence
+            .strip_prefix("\x1b]7577;")
+            .and_then(|rest| rest.strip_suffix("\x1b\\"))
+            .unwrap();
+        let (signed, mac_text) = body.rsplit_once(":mac=").unwrap();
+        assert_eq!(
+            signed,
+            "pid=7:time=9:argv=bms=,cmVzdW1l,LXYx,ZGV2,bWFpbg==,LS0=,YSBi,"
+        );
+        assert_eq!(mac_text, mac(signed, "abcdefghijklmnopqrstuv"));
+        assert_eq!(mac_text.len(), 64);
+    }
+
+    #[test]
+    fn a_command_too_long_to_report_clears_the_record() {
+        let token = "abcdefghijklmnopqrstuv";
+        let short = arguments(&["nk", "resume", "-v1", "dev", "main"]);
+        assert_eq!(
+            bounded_report(1, 2, &short, token),
+            report(1, 2, Some(&short), token)
+        );
+        let long = vec!["x".repeat(1500)];
+        assert_eq!(
+            bounded_report(1, 2, &long, token),
+            report(1, 2, None, token)
+        );
+    }
+
+    #[test]
+    fn v1_reads_back_what_it_reports() {
+        let request = V1::parse(&arguments(&[
+            "dev",
+            "n-work",
+            "--cwd",
+            "/home/me/src",
+            "--",
+            "vim",
+            "-S",
+            "--cwd",
+        ]))
+        .unwrap();
+        assert_eq!(
+            request,
+            V1 {
+                profile: "dev".into(),
+                instance: "n-work".into(),
+                cwd: Some("/home/me/src".into()),
+                command: arguments(&["vim", "-S", "--cwd"]),
+            }
+        );
+        assert_eq!(V1::parse(&request.arguments()).unwrap(), request);
+        let shell = V1::parse(&arguments(&["dev", "main"])).unwrap();
+        assert_eq!(shell.arguments(), arguments(&["dev", "main"]));
+    }
+
+    #[test]
+    fn v1_refuses_what_it_does_not_define() {
+        for refused in [
+            &["dev"][..],
+            &["dev", "other"],
+            &["dev", "main", "--cwd", "relative"],
+            &["dev", "main", "--cwd", "~"],
+            &["dev", "main", "--cwd", "~/src"],
+            &["dev", "main", "--cwd", "/a/../b"],
+            &["dev", "--name", "work"],
+            &["dev", "--instance", "main"],
+            &["dev", "main", "--no-cwd"],
+            &["dev", "main", "--", "./run"],
+            &["dev", "main", "--", "bin/run"],
+            &["dev", "main", "--", "-c"],
+            &["dev", "main", "--", ""],
+            &["dev", "main", "extra"],
+        ] {
+            assert!(V1::parse(&arguments(refused)).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn tokens_follow_the_protocol() {
+        assert!(valid_token("abcdefghijklmnopqrstuv"));
+        assert!(valid_token(&"A_-9".repeat(16)));
+        assert!(!valid_token("abcdefghijklmnopqrstu"));
+        assert!(!valid_token(&"a".repeat(65)));
+        assert!(!valid_token("abcdefghijklmnopqrstu="));
+        assert!(Reporter::new(true, Some("short".into())).is_none());
+        assert!(Reporter::new(false, Some("abcdefghijklmnopqrstuv".into())).is_none());
+        assert!(Reporter::new(true, None).is_none());
+    }
+}

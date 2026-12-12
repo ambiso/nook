@@ -772,6 +772,48 @@ is no shells. bash takes the command line from its history: a line it does
 not record there, through `HISTCONTROL`, `HISTIGNORE` or `set +o history`, is
 reported without one.
 
+### Resuming after a terminal restart
+
+Terminals that implement the
+[program resume protocol](https://www.superlogical.com/rex/docs/build/program-resume)
+(OSC 7577), such as Rex, can bring a sandbox session back after they restart.
+It is off by default; turn it on per sandbox:
+
+```nix
+programs.nook.sandboxes.dev.resume = true;
+```
+
+When `nk` enters such a sandbox on a terminal that gave it a resume token, it
+tells the terminal how to come back: `nk resume -v1 dev main` for a shell in
+the home, with `--cwd DIR` when the entry started in a guest directory, and
+`-- ARGV…` for a command (`nk launch dev -- htop`). When the shell or command
+ends, `nk` withdraws it; closing the terminal keeps it. Shells started with
+arguments, commands named by a relative path, and desktop launchers are not
+reported.
+
+`nk resume` is the command terminals save, so its arguments are versioned and
+a version never changes:
+
+```sh
+nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]
+```
+
+- `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
+  is started; an ephemeral one comes back only while it still runs.
+- `--cwd` is an absolute guest directory. If it no longer exists, `nk resume`
+  fails rather than starting elsewhere. Without it, the session starts in the
+  home; the saved entry directory and the host directory do not apply.
+- `ARGV` runs as the program and its arguments, each one argument, as with
+  `nk launch -- …`; its first word is a command name or an absolute path.
+  Without it, the shell starts.
+- It needs a terminal, and refuses sandboxes without `resume` and versions it
+  does not know.
+
+The token stays with `nk` on the host. Whoever holds it can register commands
+that the terminal later runs as you, so Nook never passes it into a sandbox:
+`hostEnvironment` and `environment` refuse `OSC7577_TOKEN`. Programs inside
+the sandbox cannot register commands of their own.
+
 ### Volumes and host directories
 
 Use `mounts` when an application needs storage outside its sandbox home. A
