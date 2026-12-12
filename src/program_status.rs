@@ -25,13 +25,22 @@ impl State {
     }
 }
 
-/// The record `nk` keeps for one instance: `nook/<profile>/<instance>`.
+/// The record `nk` keeps for one instance: `nook/<profile>/<instance>`, or
+/// `nook/<profile>/ephemeral` for every ephemeral instance.
 pub struct Record {
     id: Option<String>,
 }
 
 impl Record {
     pub fn new(profile: &str, instance: &str) -> Self {
+        // Each ephemeral launch gets a new random instance id. An error record
+        // stays until the same id is reported again, so one id per ephemeral
+        // instance would leave a failed launch's error behind for good.
+        let instance = if instance.starts_with("e-") {
+            "ephemeral"
+        } else {
+            instance
+        };
         let id = format!("nook/{profile}/{instance}");
         Self {
             id: valid_id(&id).then_some(id),
@@ -153,5 +162,21 @@ mod tests {
         assert!(!valid_id(&format!("nook/{}/main", "a".repeat(33))));
         assert!(!valid_id("a/b/c/d/e/f/g/h/i"));
         assert!(Record::new("dev:x", "main").id.is_none());
+    }
+
+    #[test]
+    fn ephemeral_instances_share_one_record() {
+        assert_eq!(
+            Record::new("dev", "e-0123456789abcdef").id.as_deref(),
+            Some("nook/dev/ephemeral")
+        );
+        assert_eq!(
+            Record::new("dev", "e-fedcba9876543210").id,
+            Record::new("dev", "e-0123456789abcdef").id
+        );
+        assert_eq!(
+            Record::new("dev", "n-project").id.as_deref(),
+            Some("nook/dev/n-project")
+        );
     }
 }
