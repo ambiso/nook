@@ -58,6 +58,9 @@ with subtest("NixOS and standalone host units share the supervisor contract"):
         assert nixos_args.startswith(verb + " ") and nixos_args.endswith(" %i")
 
 
+CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+
+
 def as_owner(command):
     return "su - alice -c " + shlex.quote("set -e; " + command)
 
@@ -205,10 +208,24 @@ try:
     machine.succeed("test $(cat /home/alice/.sandbox/check/home/marker) = running")
     machine.succeed(as_owner("mv ~/.sandbox/check/home ~/.sandbox/check/old-home-test"))
     inside("true", "--join")
+    # Cache volumes carry the cache directory tag on the host, where backups
+    # read it; nook tags no host directory.
+    for volume in [
+        "shared/volumes/profile-shared",
+        "instances/main/volumes/instance-private",
+    ]:
+        machine.succeed(
+            f"head -n 1 /home/alice/.sandbox/check/{volume}/CACHEDIR.TAG"
+            f" | grep -Fx '{CACHEDIR_SIGNATURE}'"
+        )
+    machine.succeed("test ! -e /home/alice/managed-host/CACHEDIR.TAG")
     inside("""
         grep -Fx host-home ~/ManagedHost/marker
         echo shared-volume > /volumes/profile/marker
         echo main-volume > /volumes/instance/marker
+        head -n 1 /volumes/profile/CACHEDIR.TAG | grep -Fx 'Signature: 8a477f597d28d172789f06886806bc55'
+        head -n 1 /volumes/instance/CACHEDIR.TAG | grep -Fx 'Signature: 8a477f597d28d172789f06886806bc55'
+        test ! -e ~/ManagedHost/CACHEDIR.TAG
         test "$(ulimit -c)" = 0
         test "$(ulimit -l)" = 65536
     """)
@@ -1279,6 +1296,10 @@ for desktop_id, query in [
         grep -Fx shared-volume /volumes/profile/marker
         test ! -e /volumes/instance/marker
         echo named-volume > /volumes/instance/marker
+        # The guest swaps the tag for a link to a host path; the next launch
+        # must neither follow nor replace it.
+        rm /volumes/instance/CACHEDIR.TAG
+        ln -s /home/alice/cachedir-victim /volumes/instance/CACHEDIR.TAG
         test ! -e ~/build/main-output
         test ! -e ~/.cache/sccache/main-cache
         mkdir -p ~/build ~/.cache/sccache
@@ -1308,6 +1329,10 @@ for desktop_id, query in [
     """,
         "--instance n-review",
     )
+    machine.succeed(
+        "test -L /home/alice/.sandbox/check/instances/n-review/volumes/instance-private/CACHEDIR.TAG; "
+        "test ! -e /home/alice/cachedir-victim"
+    )
     cli("stop check --instance n-review")
     inside("grep -Fx main-volume /volumes/instance/marker")
     inside(
@@ -1317,6 +1342,7 @@ for desktop_id, query in [
         "mkdir -p ~/build ~/.cache/sccache; "
         "test ! -e /volumes/instance/marker; "
         "echo ephemeral-volume > /volumes/instance/marker; "
+        f"head -n 1 /volumes/instance/CACHEDIR.TAG | grep -Fx '{CACHEDIR_SIGNATURE}'; "
         "grep -Fx shared-volume /volumes/profile/marker; "
         "touch ~/temporary ~/build/temporary-output ~/.cache/sccache/temporary-cache; test ! -e "
         + shlex.quote(selected_document),
