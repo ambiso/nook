@@ -2005,6 +2005,13 @@ pub fn delete(profile: &Profile, instance: &str) -> Result<i32> {
     let saved = as_user(profile, || {
         crate::storage::SavedInstance::open(profile, instance)
     })?;
+    // The walk below is the only part that touches guest-written files.
+    crate::landlock::restrict(
+        saved.removal_rules()?,
+        crate::landlock::Target::Process,
+        crate::landlock::Mode::of(profile),
+        "instance deletion",
+    )?;
     saved.remove_privileged(profile.host_uid()?)?;
     drop(lock);
     Ok(0)
