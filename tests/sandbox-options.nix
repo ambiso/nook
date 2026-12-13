@@ -2,6 +2,9 @@
 # `defaults`, which sets nook's networkArgs (pasta forwards the port, once) and
 # which the host's configuration reads (its firewall opens the ports of the
 # sandboxes that have a network, while nook is on).
+#
+# Also `mounts.<name>.cache`: only profile and instance volumes take it, and a
+# mount record carries it only when set.
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
@@ -88,6 +91,21 @@ let
       ports.udp = [ 7000 ];
     };
     plain = sandbox;
+    caches = sandbox // {
+      mounts = {
+        store = {
+          source.scope = "profile";
+          target = "/store";
+          cache = true;
+        };
+        nix = {
+          target = "/nix-instance";
+          cache = true;
+          readOnly = true;
+        };
+        data.target = "/data";
+      };
+    };
   };
   sandboxes = host.home-manager.users.alice.programs.nook.sandboxes;
 
@@ -109,6 +127,34 @@ let
         }).home-manager.users.alice.programs.nook.sandboxes.dev.ports.udp
         true
     )).success;
+
+  # nook doesn't own host directories, so it tags none.
+  refusesHostCache =
+    lib.all
+      (
+        source:
+        !(builtins.tryEval
+          (evaluate true {
+            dev = sandbox // {
+              mounts.host = {
+                inherit source;
+                target = "/host";
+                cache = true;
+              };
+            };
+          }).home-manager.users.alice.programs.nook.sandboxes.dev._profile.drvPath
+        ).success
+      )
+      [
+        {
+          scope = "host";
+          path = "/srv/cache";
+        }
+        {
+          scope = "hostHome";
+          path = "cache";
+        }
+      ];
 in
 assert
   lib.sort lib.lessThan (lib.unique host.networking.firewall.allowedUDPPorts) == [
@@ -128,9 +174,18 @@ assert
 assert sandboxes.plain.networkArgs == [ ];
 assert refusesPortZero;
 assert sandboxes.plain.warnings == [ "custom warning" ];
+assert refusesHostCache;
 pkgs.runCommand "sandbox-options" { } ''
   # pasta gets the forward after nook's defaults (the file has no trailing
   # newline).
   tail -n 2 ${sandboxes.steam._profile}/pasta | diff -u - ${pkgs.writeText "expected" "--udp-ports\n50509"}
+  # Only the cache volumes' records get the fifth field.
+  grep -v '^device' ${sandboxes.caches._profile}/mounts | diff -u - ${pkgs.writeText "expected" ''
+    nook-mounts-v2
+    rw	instance	home	/home/alice
+    rw	instance	volumes/data	/data
+    ro	instance	volumes/nix	/nix-instance	cache
+    rw	profile	volumes/store	/store	cache
+  ''}
   touch $out
 ''

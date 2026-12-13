@@ -320,6 +320,7 @@ fn restart_required(instance: &str, reason: impl std::fmt::Display) -> Result<i3
 #[cfg(test)]
 mod reload_tests {
     use super::{MountSource, Profile, reload_restart_reason, supervisor_identity};
+    use crate::config::ManagedVolume;
     use crate::directory_completion;
     use std::{fs, path::Path};
 
@@ -372,6 +373,24 @@ mod reload_tests {
                 && identity.contains("device\0host:/dev/dri\0/dev/dri\0")
                 && identity.contains("rw\0host:/source\0/target\0")
         );
+    }
+
+    #[test]
+    fn supervisor_identity_changes_when_a_volume_becomes_a_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = write_profile(root.path());
+        let volume = |cache| {
+            MountSource::InstancePath(ManagedVolume {
+                path: "volumes/store".into(),
+                cache,
+            })
+        };
+        profile.mounts[0].source = volume(false);
+        let plain = supervisor_identity(&profile).unwrap();
+        // Records without the flag keep the identity they had before it.
+        assert!(plain.contains("rw\0instance:volumes/store\0/target\0"));
+        profile.mounts[0].source = volume(true);
+        assert_ne!(plain, supervisor_identity(&profile).unwrap());
     }
 
     #[test]
@@ -937,26 +956,21 @@ fn resolve_managed_mounts(
             let source = match &mount.source {
                 MountSource::Path(path) => MountSource::Path(path.clone()),
                 MountSource::HostHome(path) => MountSource::HostHome(path.clone()),
-                MountSource::ProfilePath(relative) => {
+                MountSource::ProfilePath(volume) => {
                     let path = as_user(profile, || {
-                        crate::storage::ensure_directory_beneath(
-                            state,
-                            &Path::new("shared").join(relative),
-                        )
+                        managed_volume(state, &Path::new("shared").join(&volume.path), volume.cache)
                     })?;
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
-                MountSource::InstancePath(relative) => {
+                MountSource::InstancePath(volume) => {
+                    let relative = Path::new(&volume.path);
                     let path = if persistent_home.is_some() {
                         // Main and named instances have the same storage model.
                         // Keeping the instance name in the path also makes the
                         // lifecycle boundary apparent during manual inspection.
                         let instance_root = Path::new("instances").join(instance);
                         as_user(profile, || {
-                            crate::storage::ensure_directory_beneath(
-                                state,
-                                &instance_root.join(relative),
-                            )
+                            managed_volume(state, &instance_root.join(relative), volume.cache)
                         })?
                     } else {
                         // RuntimeDirectory is root-owned so unprivileged clients
@@ -966,9 +980,7 @@ fn resolve_managed_mounts(
                         let anchor = runtime.join("volumes");
                         fs::create_dir_all(&anchor)?;
                         own(&anchor, profile.host_uid()?, profile.host_gid()?)?;
-                        as_user(profile, || {
-                            crate::storage::ensure_directory_beneath(&anchor, Path::new(relative))
-                        })?
+                        as_user(profile, || managed_volume(&anchor, relative, volume.cache))?
                     };
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
@@ -980,6 +992,21 @@ fn resolve_managed_mounts(
             })
         })
         .collect()
+}
+
+/// Create a managed volume beneath its anchor and return its path. A cache
+/// volume gets a CACHEDIR.TAG on every launch, so volumes created before it
+/// was marked get one too. The tag only helps backup tools, so failing to
+/// write it is a warning, not a launch error.
+fn managed_volume(anchor: &Path, relative: &Path, cache: bool) -> Result<PathBuf> {
+    let (path, directory) = crate::storage::open_directory_beneath(anchor, relative)?;
+    if cache && let Err(error) = crate::storage::ensure_cache_tag(&directory) {
+        eprintln!(
+            "nook-root: cannot write {}: {error}",
+            path.join("CACHEDIR.TAG").display()
+        );
+    }
+    Ok(path)
 }
 
 fn validate_and_order_mounts(mounts: &mut [Mount]) -> Result<()> {
