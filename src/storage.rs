@@ -364,7 +364,7 @@ mod tests {
             let enforcement = crate::landlock::restrict(
                 rules,
                 crate::landlock::Target::Thread,
-                crate::landlock::MinimumAbi(None),
+                crate::landlock::Mode::BestEffort,
                 "a test",
             )
             .unwrap();

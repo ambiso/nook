@@ -12,17 +12,12 @@ machine.wait_until_succeeds("test -S /run/user/1000/pipewire-0")
 machine.wait_until_succeeds("test -S /run/user/1000/pulse/native")
 
 
-with subtest("Landlock is available, and alice requires the kernel's ABI"):
-    # alice's helpers fail when the kernel enforces an older ABI, so the
-    # checks below that sync desktop entries, delete an instance and complete
-    # directories run restricted.
+with subtest("Landlock is available, and alice requires it"):
+    # alice's helpers fail without Landlock, so the checks below that sync
+    # desktop entries, delete an instance and complete directories run
+    # restricted.
     machine.succeed("grep -qw landlock /sys/kernel/security/lsm")
-    alice_profile = "/etc/sandbox/profiles/ualice/check/profile"
-    minimum = machine.succeed(
-        f"sed -n 's/^landlockMinimumAbi\\t[0-9]*\\t//p' {alice_profile}"
-    ).strip()
-    # The default comes from the VM's kernel, Linux 6.18 (ABI 7) or newer.
-    assert minimum.isdigit() and 7 <= int(minimum) <= 10, repr(minimum)
+    machine.succeed("grep -qxF $'landlock\\t8\\trequired' /etc/sandbox/profiles/ualice/check/profile")
     bob_profile = "/etc/sandbox/profiles/ubob/dev/profile"
     machine.succeed(f"test -f {bob_profile}")
     machine.fail(f"grep -q '^landlock' {bob_profile}")

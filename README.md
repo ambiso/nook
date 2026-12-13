@@ -900,9 +900,8 @@ Nix store and must not contain secrets.
 
 Host helpers that read guest data, such as the desktop entry sync and
 instance deletion, restrict themselves with Landlock before they touch it.
-`programs.nook.landlock.minimumAbi` makes them fail on kernels that enforce an
-older Landlock ABI, or none, instead of running less restricted. On NixOS, it
-defaults to the ABI of the host's kernel; see
+Set `programs.nook.landlock = "required"` to make them fail on kernels
+without Landlock instead of running unrestricted; see
 [architecture](docs/architecture.md#landlock-for-host-helpers).
 
 Instances share the host kernel, and Nook does not currently install CPU,

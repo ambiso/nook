@@ -239,16 +239,9 @@ host systemd limits when those properties are part of the threat model.
 
 Host helpers that handle guest data restrict themselves with Landlock once
 they have opened what they need. The rules are opened with the same
-symlink-refusing resolution as the reads themselves. Everything else is
-denied, as far as the kernel's Landlock ABI goes:
-
-| Denied | Landlock ABI | Linux |
-| --- | --- | --- |
-| Other files | 1 | 5.13 |
-| TCP ports | 4 | 6.7 |
-| Abstract UNIX sockets | 6 | 6.12 |
-| Pathname UNIX sockets | 9 | 7.1 |
-| UDP ports | 10 | 7.2 |
+symlink-refusing resolution as the reads themselves. Everything else is denied:
+other files, TCP and UDP ports, and abstract UNIX sockets. On kernels with
+Landlock ABI 9 or later, pathname UNIX sockets are denied too.
 
 | Helper | Runs as | Keeps |
 | --- | --- | --- |
@@ -261,17 +254,12 @@ The selector's other threads stay unrestricted, because the selector later
 starts `pkexec`. The supervisor (`nook-root serve`) is not restricted. The
 non-interactive entry path relays nothing itself and is not restricted either.
 
-`programs.nook.landlock.minimumAbi` is the oldest ABI a helper accepts. When
-the kernel enforces an older one, or no Landlock at all, the helper fails
-instead of running. A whole-process restriction then also needs Linux 7.0 or
-later when the helper has more than one thread. On a NixOS host whose
-`security.lsm` lists `landlock` (the NixOS default), the minimum defaults to
-the ABI of `boot.kernelPackages.kernel`. A kernel built without Landlock while
-`security.lsm` still lists it makes every helper fail, entry included, until
-the option is lowered or `null`. In a NixOS container and outside NixOS, it
-defaults to `null`: the helper then runs with whatever the kernel enforces,
-and says so on standard error when that is nothing; the selector does not
-report it.
+`programs.nook.landlock` decides what happens when the kernel cannot enforce
+a restriction. With `"best-effort"` (the default), the helper runs without it
+and says so on standard error; the selector does not report it. With
+`"required"`, the helper fails. A whole-process restriction also needs Linux
+7.0 or later when the helper has more than one thread. Check that
+`/sys/kernel/security/lsm` lists `landlock`.
 
 The Nix store is shared read-only. Mutable homes, build output, caches, and
 rootless Podman storage are separate. `bindMounts` adds deliberate exceptions:

@@ -16,8 +16,8 @@ pkgs.testers.runNixOSTest {
       home.stateVersion = "26.05";
       programs.nook = {
         enable = true;
-        # By default, the terminal forwarder needs the Landlock ABI of the
-        # VM's kernel, and fails instead of running without it.
+        # The terminal forwarder fails instead of running without Landlock.
+        landlock = "required";
         guest.uid = 1234;
         sandboxes.check = {
           stateDirectory = ".sandbox/check";

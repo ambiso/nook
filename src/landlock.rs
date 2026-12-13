@@ -12,8 +12,8 @@
 use crate::config::Profile;
 use crate::config::Result;
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, LandlockStatus, PathBeneath, RestrictSelfAttr,
-    RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
+    ABI, Access, AccessFs, AccessNet, BitFlags, PathBeneath, RestrictSelfAttr, RulesetAttr,
+    RulesetCreatedAttr, RulesetStatus, Scope,
 };
 use std::os::fd::OwnedFd;
 
@@ -21,32 +21,27 @@ use std::os::fd::OwnedFd;
 /// enforce the subset they know.
 const ABI_REVIEWED: ABI = ABI::V10;
 
-/// Manifest key set by `programs.nook.landlock.minimumAbi`.
-pub const PROFILE_KEY: &str = "landlockMinimumAbi";
+/// Manifest key set by `programs.nook.landlock`.
+pub const PROFILE_KEY: &str = "landlock";
 
-/// The Landlock ABI a helper must have enforced before it handles guest
-/// data, or `None` to run with whatever the kernel enforces.
-///
-/// `None` sorts below every minimum, so the strictest of several profiles
-/// is their maximum.
+/// Whether a missing Landlock restriction is an error.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct MinimumAbi(pub Option<i32>);
+pub enum Mode {
+    /// Run without the restriction when the kernel cannot enforce it, and
+    /// say so on standard error.
+    #[default]
+    BestEffort,
+    /// Fail instead of running unrestricted.
+    Required,
+}
 
-impl MinimumAbi {
-    /// The minimum the owner chose for this profile. Profiles without one
-    /// require nothing. A value this build does not know is an error, never
-    /// a weaker requirement.
-    pub fn of(profile: &Profile) -> Result<Self> {
-        let Some(value) = profile.values.get(PROFILE_KEY) else {
-            return Ok(Self(None));
-        };
-        match value.parse::<i32>() {
-            Ok(abi) if (1..=ABI_REVIEWED as i32).contains(&abi) => Ok(Self(Some(abi))),
-            _ => Err(format!(
-                "invalid {PROFILE_KEY} {value:?}: expected 1 to {}",
-                ABI_REVIEWED as i32
-            )
-            .into()),
+impl Mode {
+    /// The mode the owner chose for this profile. Profiles from before the
+    /// option, and the default, are best effort.
+    pub fn of(profile: &Profile) -> Self {
+        match profile.values.get(PROFILE_KEY).map(String::as_str) {
+            Some("required") => Self::Required,
+            _ => Self::BestEffort,
         }
     }
 }
@@ -113,99 +108,58 @@ fn thread_count() -> std::io::Result<usize> {
 
 /// Restricts `target` to `rules`. `what` names the helper in messages.
 ///
-/// With a minimum, fails when the kernel enforces an older ABI than that
-/// (or nothing), or when a [`Target::Process`] restriction would leave other
-/// threads unrestricted. Without one, says so on standard error and
-/// continues; an older ABI is then enforced as far as it goes, silently.
-pub fn restrict(
-    rules: Rules,
-    target: Target,
-    minimum: MinimumAbi,
-    what: &str,
-) -> Result<Enforcement> {
-    restrict_reporting(rules, target, minimum, what, true)
+/// In [`Mode::Required`], fails when the kernel enforces nothing, or when a
+/// [`Target::Process`] restriction would leave other threads unrestricted.
+/// In [`Mode::BestEffort`], says so on standard error and continues.
+pub fn restrict(rules: Rules, target: Target, mode: Mode, what: &str) -> Result<Enforcement> {
+    restrict_reporting(rules, target, mode, what, true)
 }
 
-/// [`restrict`] without the message when there is no minimum, for callers
+/// [`restrict`] without the message in [`Mode::BestEffort`], for callers
 /// whose standard error is a full-screen terminal interface.
 pub fn restrict_quietly(
     rules: Rules,
     target: Target,
-    minimum: MinimumAbi,
+    mode: Mode,
     what: &str,
 ) -> Result<Enforcement> {
-    restrict_reporting(rules, target, minimum, what, false)
+    restrict_reporting(rules, target, mode, what, false)
 }
 
 fn restrict_reporting(
     rules: Rules,
     target: Target,
-    minimum: MinimumAbi,
+    mode: Mode,
     what: &str,
     report: bool,
 ) -> Result<Enforcement> {
-    let applied = apply(rules, target).map_err(|error| format!("Landlock for {what}: {error}"))?;
-    match (problem(&applied, minimum), minimum.0) {
-        (Some(problem), Some(minimum)) => Err(format!(
-            "{}, and programs.nook.landlock.minimumAbi is {minimum}; refusing to run {what}",
-            problem.what
+    let (enforcement, all_threads) =
+        apply(rules, target).map_err(|error| format!("Landlock for {what}: {error}"))?;
+    let problem = match (enforcement, all_threads) {
+        (Enforcement::None, _) => Some(("Landlock is not available", "without it")),
+        (_, false) => Some((
+            "Landlock cannot restrict this process's other threads before Linux 7.0",
+            "with only its current thread restricted",
+        )),
+        _ => None,
+    };
+    match (problem, mode) {
+        (Some((problem, _)), Mode::Required) => Err(format!(
+            "{problem}, and programs.nook.landlock is \"required\"; refusing to run {what}"
         )
         .into()),
-        (Some(problem), None) => {
+        (Some((problem, how)), Mode::BestEffort) => {
             if report {
-                eprintln!("nook: {}; {what} runs {}", problem.what, problem.how);
+                eprintln!("nook: {problem}; {what} runs {how}");
             }
-            Ok(applied.enforcement)
+            Ok(enforcement)
         }
-        (None, _) => Ok(applied.enforcement),
+        (None, _) => Ok(enforcement),
     }
 }
 
-/// What the kernel did with a restriction.
-struct Applied {
-    enforcement: Enforcement,
-    /// The ABI the kernel enforced, `0` without Landlock.
-    abi: i32,
-    /// Whether every thread that needed the restriction got it.
-    all_threads: bool,
-}
-
-struct Problem {
-    what: String,
-    how: &'static str,
-}
-
-/// Why `applied` falls short of `minimum`, or of a full restriction of the
-/// target when there is no minimum. A lower ABI without a minimum is not a
-/// problem: the helper is restricted as far as the kernel goes.
-fn problem(applied: &Applied, minimum: MinimumAbi) -> Option<Problem> {
-    if applied.enforcement == Enforcement::None {
-        return Some(Problem {
-            what: "Landlock is not available".into(),
-            how: "without it",
-        });
-    }
-    if let Some(minimum) = minimum.0
-        && applied.abi < minimum
-    {
-        return Some(Problem {
-            what: format!(
-                "this kernel enforces Landlock ABI {}, older than {minimum}",
-                applied.abi
-            ),
-            how: "restricted as far as this kernel goes",
-        });
-    }
-    if !applied.all_threads {
-        return Some(Problem {
-            what: "Landlock cannot restrict this process's other threads before Linux 7.0".into(),
-            how: "with only its current thread restricted",
-        });
-    }
-    None
-}
-
-fn apply(rules: Rules, target: Target) -> Result<Applied> {
+/// Returns the enforcement and whether every thread that needed it got it.
+fn apply(rules: Rules, target: Target) -> Result<(Enforcement, bool)> {
     // Count before restricting: /proc may be out of reach afterwards.
     let threads = match target {
         Target::Process => thread_count()?,
@@ -238,16 +192,8 @@ fn apply(rules: Rules, target: Target) -> Result<Applied> {
         RulesetStatus::PartiallyEnforced => Enforcement::Partial,
         RulesetStatus::NotEnforced => Enforcement::None,
     };
-    let abi = match status.landlock {
-        LandlockStatus::Available { effective_abi, .. } => effective_abi as i32,
-        LandlockStatus::NotEnabled | LandlockStatus::NotImplemented => 0,
-    };
     let all_threads = target == Target::Thread || status.all_threads || threads == 1;
-    Ok(Applied {
-        enforcement,
-        abi,
-        all_threads,
-    })
+    Ok((enforcement, all_threads))
 }
 
 #[cfg(test)]
@@ -274,7 +220,7 @@ mod tests {
         check: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
         std::thread::spawn(move || {
-            match restrict(rules, Target::Thread, MinimumAbi(None), "a test").unwrap() {
+            match restrict(rules, Target::Thread, Mode::BestEffort, "a test").unwrap() {
                 Enforcement::None => {
                     eprintln!("skipped: Landlock is not enforced here");
                     None
@@ -345,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn minimum_comes_from_the_profile() {
+    fn mode_comes_from_the_profile() {
         let mut profile = Profile {
             dir: "/nonexistent".into(),
             values: Default::default(),
@@ -355,43 +301,12 @@ mod tests {
             system_rules: vec![],
             pasta: vec![],
         };
-        assert_eq!(MinimumAbi::of(&profile).unwrap(), MinimumAbi(None));
-        profile.values.insert(PROFILE_KEY.into(), "7".into());
-        assert_eq!(MinimumAbi::of(&profile).unwrap(), MinimumAbi(Some(7)));
-        // Unknown values never weaken the requirement.
-        for invalid in ["0", "11", "-1", "required", ""] {
-            profile.values.insert(PROFILE_KEY.into(), invalid.into());
-            assert!(MinimumAbi::of(&profile).is_err(), "{invalid:?}");
-        }
-    }
-
-    #[test]
-    fn the_strictest_minimum_is_the_maximum() {
-        assert!(MinimumAbi(None) < MinimumAbi(Some(1)));
-        assert!(MinimumAbi(Some(6)) < MinimumAbi(Some(7)));
-    }
-
-    #[test]
-    fn a_minimum_turns_shortfalls_into_problems() {
-        let applied = |enforcement, abi, all_threads| Applied {
-            enforcement,
-            abi,
-            all_threads,
-        };
-        let full = applied(Enforcement::Full, 10, true);
-        let older = applied(Enforcement::Partial, 6, true);
-        let unavailable = applied(Enforcement::None, 0, true);
-        let one_thread = applied(Enforcement::Full, 7, false);
-        // Without a minimum, an older ABI is enforced as far as it goes.
-        assert!(problem(&full, MinimumAbi(None)).is_none());
-        assert!(problem(&older, MinimumAbi(None)).is_none());
-        assert!(problem(&unavailable, MinimumAbi(None)).is_some());
-        assert!(problem(&one_thread, MinimumAbi(None)).is_some());
-        // With one, the kernel must enforce at least that ABI.
-        assert!(problem(&older, MinimumAbi(Some(6))).is_none());
-        assert!(problem(&older, MinimumAbi(Some(7))).is_some());
-        assert!(problem(&full, MinimumAbi(Some(10))).is_none());
-        assert!(problem(&unavailable, MinimumAbi(Some(1))).is_some());
-        assert!(problem(&one_thread, MinimumAbi(Some(1))).is_some());
+        assert_eq!(Mode::of(&profile), Mode::BestEffort);
+        profile.values.insert(PROFILE_KEY.into(), "required".into());
+        assert_eq!(Mode::of(&profile), Mode::Required);
+        profile
+            .values
+            .insert(PROFILE_KEY.into(), "something else".into());
+        assert_eq!(Mode::of(&profile), Mode::BestEffort);
     }
 }

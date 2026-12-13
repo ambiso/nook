@@ -25,7 +25,7 @@ pub(crate) fn run(
     guest_uid: u32,
     entry: &str,
     args: &[String],
-    landlock: crate::landlock::MinimumAbi,
+    landlock: crate::landlock::Mode,
 ) -> Result<i32> {
     // systemd-run --machine --pty also uses OpenMachinePTY, but never tells
     // machined which user will open the slave. Get the same PTY and set its

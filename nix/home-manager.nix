@@ -15,7 +15,6 @@ let
       null
     else
       lib.attrByPath [ "users" "users" homeConfig.home.username "uid" ] null osConfig;
-  landlock = import ./landlock.nix { inherit lib; };
   hostTimeZone = outer.host.timeZone;
   launcher = outer.package;
   desktopEnvironmentVariables = [
@@ -808,9 +807,9 @@ let
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
           }
-          // lib.optionalAttrs (outer.landlock.minimumAbi != null) {
-            # Only then: a profile without a minimum keeps its manifest.
-            landlockMinimumAbi = outer.landlock.minimumAbi;
+          // lib.optionalAttrs (outer.landlock == "required") {
+            # Only then: the default keeps every manifest unchanged.
+            landlock = "required";
           }
           // lib.optionalAttrs outer.hostIntegration.enable {
             # These values are only used by the standalone host install preview.
@@ -1394,32 +1393,24 @@ in
     hostIntegration.enable = lib.mkEnableOption ''
       authenticated installation of Nook host units from standalone Home Manager
     '';
-    landlock.minimumAbi = lib.mkOption {
-      type = types.nullOr (types.ints.between 1 landlock.maximumAbi);
-      default = landlock.hostMinimumAbi osConfig;
-      defaultText = lib.literalMD ''
-        On a NixOS host whose `security.lsm` lists `landlock`, the Landlock
-        ABI of `boot.kernelPackages.kernel`; `null` in a NixOS container and
-        outside NixOS.
-      '';
-      example = 6;
+    landlock = lib.mkOption {
+      type = types.enum [
+        "best-effort"
+        "required"
+      ];
+      default = "best-effort";
       description = ''
-        The oldest Landlock ABI the host helpers that handle guest data
-        accept. These are the desktop entry sync, instance deletion, the
+        Whether the host helpers that handle guest data must run under
+        Landlock. These are the desktop entry sync, instance deletion, the
         entry terminal forwarder and the selector's directory completion
         reader. Each gives up all other file, network and IPC access before
-        it touches guest data, as far as the kernel's ABI allows: TCP needs
-        ABI 4 (Linux 6.7), abstract UNIX sockets ABI 6 (Linux 6.12),
-        pathname UNIX sockets ABI 9 (Linux 7.1) and UDP ABI 10 (Linux 7.2).
+        it touches guest data.
 
-        A helper fails instead of running when the kernel enforces an older
-        ABI, or no Landlock at all. With `null`, it runs with whatever the
-        kernel enforces, and says so on standard error when that is nothing.
-
-        Set it, or `null`, when the default does not match the running
-        kernel: on a NixOS host whose kernel is built without Landlock, the
-        helpers fail, and the sandbox cannot be entered, until this is
-        lowered or `null`.
+        With `"best-effort"`, a helper runs without the restriction when the
+        kernel lacks Landlock or has it disabled, and says so on standard
+        error. With `"required"`, it fails instead. Check that
+        {file}`/sys/kernel/security/lsm` lists `landlock` before choosing
+        `"required"`.
       '';
     };
     sandboxes = lib.mkOption {

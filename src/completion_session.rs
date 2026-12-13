@@ -4,7 +4,7 @@
 
 use crate::tui::completion::{GuestEvent as Event, Session};
 use nook::directory_completion::{Record, encode_question, read_record};
-use nook::landlock::{MinimumAbi, Rules, Target, restrict_quietly};
+use nook::landlock::{Mode, Rules, Target, restrict_quietly};
 use std::{
     io::{self, BufReader, Write},
     net::Shutdown,
@@ -32,20 +32,15 @@ pub struct SocketSession {
 }
 
 impl SocketSession {
-    /// Reads the guest's records on a thread restricted with Landlock, which
-    /// must enforce at least `landlock`: it keeps only the socket and the
-    /// channel back.
-    pub fn start(stream: UnixStream, landlock: MinimumAbi) -> io::Result<Self> {
+    /// Reads the guest's records on a thread restricted with Landlock in
+    /// `landlock` mode: it keeps only the socket and the channel back.
+    pub fn start(stream: UnixStream, landlock: Mode) -> io::Result<Self> {
         Self::start_counting_from(0, stream, landlock)
     }
 
     /// [`Self::start`], as if `counted` questions had been asked and
     /// answered before, so tests can reach the end of the count.
-    fn start_counting_from(
-        counted: u64,
-        stream: UnixStream,
-        landlock: MinimumAbi,
-    ) -> io::Result<Self> {
+    fn start_counting_from(counted: u64, stream: UnixStream, landlock: Mode) -> io::Result<Self> {
         let reader = stream.try_clone()?;
         let (sender, events) = mpsc::channel();
         // Questions are written on a thread of their own: a guest that reads
@@ -192,7 +187,7 @@ mod tests {
     fn fake_guest(guest: impl FnOnce(UnixStream) + Send + 'static) -> SocketSession {
         let (host, far) = UnixStream::pair().unwrap();
         thread::spawn(move || guest(far));
-        SocketSession::start(host, MinimumAbi(None)).unwrap()
+        SocketSession::start(host, Mode::BestEffort).unwrap()
     }
 
     fn next(session: &mut SocketSession) -> Event {
@@ -264,7 +259,7 @@ mod tests {
     fn a_question_beyond_the_count_is_refused() {
         let (host, mut guest) = UnixStream::pair().unwrap();
         let mut session =
-            SocketSession::start_counting_from(u64::MAX - 1, host, MinimumAbi(None)).unwrap();
+            SocketSession::start_counting_from(u64::MAX - 1, host, Mode::BestEffort).unwrap();
         // The last question that can be counted is asked and answered.
         assert_eq!(session.ask(Path::new("/etc")), Ok(u64::MAX));
         guest.write_all(b"0\0nixos\0\0").unwrap();
@@ -331,7 +326,7 @@ mod tests {
                 Ok(vec!["nixos".into()])
             });
         });
-        let mut session = SocketSession::start(host, MinimumAbi(None)).unwrap();
+        let mut session = SocketSession::start(host, Mode::BestEffort).unwrap();
         assert_eq!(session.ask(Path::new("/etc")), Ok(1));
         assert_eq!(
             next(&mut session),
@@ -352,7 +347,7 @@ mod tests {
         let (host, guest) = UnixStream::pair().unwrap();
         let (done, finished) = mpsc::channel();
         thread::spawn(move || {
-            let mut session = SocketSession::start(host, MinimumAbi(None)).unwrap();
+            let mut session = SocketSession::start(host, Mode::BestEffort).unwrap();
             let long = format!("/{}", "directory/".repeat(400));
             // About 4 MB, far more than a socket buffers.
             for _ in 0..1000 {
