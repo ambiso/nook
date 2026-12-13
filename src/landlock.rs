@@ -57,7 +57,8 @@ pub enum Target {
 }
 
 /// The hierarchies a restricted helper may still use. Everything else is
-/// denied: files, TCP and UDP ports, pathname and abstract UNIX sockets.
+/// denied: files, TCP and UDP ports, pathname and abstract UNIX sockets, as
+/// far as the kernel's ABI knows them.
 #[derive(Default)]
 pub struct Rules {
     /// Read files and list directories beneath these.

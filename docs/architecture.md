@@ -239,9 +239,19 @@ host systemd limits when those properties are part of the threat model.
 
 Host helpers that handle guest data restrict themselves with Landlock once
 they have opened what they need. The rules are opened with the same
-symlink-refusing resolution as the reads themselves. Everything else is denied:
-other files, TCP and UDP ports, and abstract UNIX sockets. On kernels with
-Landlock ABI 9 or later, pathname UNIX sockets are denied too.
+symlink-refusing resolution as the reads themselves. Everything else is
+denied, as far as the running kernel's Landlock ABI goes:
+
+| Denied | Landlock ABI | Linux |
+| --- | --- | --- |
+| Other files | 1 | 5.13 |
+| TCP ports | 4 | 6.7 |
+| Abstract UNIX sockets | 6 | 6.12 |
+| Pathname UNIX sockets | 9 | 7.1 |
+| UDP ports | 10 | 7.2 |
+
+On an older kernel, the rest stays allowed: on Linux 6.18 (ABI 7), a helper
+can still use UDP and pathname UNIX sockets.
 
 | Helper | Runs as | Keeps |
 | --- | --- | --- |
@@ -257,9 +267,11 @@ non-interactive entry path relays nothing itself and is not restricted either.
 `programs.nook.landlock` decides what happens when the kernel cannot enforce
 a restriction. With `"best-effort"` (the default), the helper runs without it
 and says so on standard error; the selector does not report it. With
-`"required"`, the helper fails. A whole-process restriction also needs Linux
-7.0 or later when the helper has more than one thread. Check that
-`/sys/kernel/security/lsm` lists `landlock`.
+`"required"`, the helper fails when the kernel enforces no Landlock at all, or
+when a whole-process restriction cannot reach the helper's other threads
+(that needs Linux 7.0 or later). `"required"` does not require a newer ABI:
+on an older kernel, the helper runs with the denials that kernel knows, as in
+the table above. Check that `/sys/kernel/security/lsm` lists `landlock`.
 
 The Nix store is shared read-only. Mutable homes, build output, caches, and
 rootless Podman storage are separate. `bindMounts` adds deliberate exceptions:
