@@ -769,6 +769,8 @@ programs.nook.sandboxes.dev.mounts = {
   build-store = {
     # source.scope = "instance"; is the default
     target = "/build-store";
+    # Rebuildable data: backups skip it.
+    cache = true;
   };
 
   shared-downloads = {
@@ -823,6 +825,17 @@ It refuses symlinks and filesystem mount transitions below their managed
 roots. Volume names come from the `mounts` attribute names and may contain
 lowercase letters, digits, and hyphens. Existing `bindMounts` remain available
 as the low-level interface for absolute host paths.
+
+Set `cache = true` on a `profile` or `instance` volume that holds only data
+that can be rebuilt, such as a Nix store or a package cache. At every launch,
+Nook writes a `CACHEDIR.TAG` into the volume's root unless an entry of that
+name exists. Backup tools that follow the
+[Cache Directory Tagging Specification](https://bford.info/cachedir/) skip the
+volume, for example borg, restic, and tar with `--exclude-caches`. The guest
+sees the tag at the root of the mount and may remove it; Nook writes it again
+at the next launch. `host` and `hostHome` mounts do not accept `cache`, because
+Nook does not own those directories. A running instance needs a restart to
+pick up a changed `cache`.
 
 Resource limits apply at both systemd layers, so entered commands and guest
 services inherit them. For example, a workload that locks memory can use
