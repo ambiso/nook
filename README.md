@@ -833,9 +833,11 @@ name exists. Backup tools that follow the
 [Cache Directory Tagging Specification](https://bford.info/cachedir/) skip the
 volume, for example borg, restic, and tar with `--exclude-caches`. The guest
 sees the tag at the root of the mount and may remove it; Nook writes it again
-at the next launch. `host` and `hostHome` mounts do not accept `cache`, because
-Nook does not own those directories. A running instance needs a restart to
-pick up a changed `cache`.
+at the next launch. Without `cache`, Nook removes the tag at launch if it is
+exactly the one Nook writes, so turning `cache` off takes effect too; a tag
+with other content stays. `host` and `hostHome` mounts do not accept `cache`,
+because Nook does not own those directories. A running instance needs a
+restart to pick up a changed `cache`.
 
 Resource limits apply at both systemd layers, so entered commands and guest
 services inherit them. For example, a workload that locks memory can use

@@ -468,6 +468,10 @@ pkgs.testers.runNixOSTest {
             target = "/volumes/profile";
             cache = true;
           };
+          profile-plain = {
+            source.scope = "profile";
+            target = "/volumes/plain";
+          };
           instance-private = {
             # Instance scope is the default. It follows the home lifecycle:
             # persistent for main/named homes and temporary for ephemeral ones.

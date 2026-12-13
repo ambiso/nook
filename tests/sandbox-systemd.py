@@ -1287,6 +1287,14 @@ for desktop_id, query in [
         "su - bob -c 'systemctl --no-ask-password start sandbox-ualice-check@n-foreign.service'"
     )
 
+    # A volume that is not a cache loses the tag nook wrote at the next
+    # launch (the unit tests cover tags with other content).
+    plain = "/home/alice/.sandbox/check/shared/volumes/profile-plain"
+    machine.succeed(
+        "cp /home/alice/.sandbox/check/shared/volumes/profile-shared/CACHEDIR.TAG "
+        f"{plain}/; chown alice: {plain}/CACHEDIR.TAG"
+    )
+
     # Named homes persist independently. Ephemeral homes are clean and are
     # deleted when stopped, while explicitly shared host mounts remain shared.
     inside(
@@ -1307,6 +1315,7 @@ for desktop_id, query in [
     """,
         "--name review",
     )
+    machine.succeed(f"test ! -e {plain}/CACHEDIR.TAG")
     inside("test ! -e ~/build/named-output; test ! -e ~/.cache/sccache/named-cache")
     assert inside("uname -n", "--name review").strip() == "check-review"
     inside("getent hosts check-review", "--name review")

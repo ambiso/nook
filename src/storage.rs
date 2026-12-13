@@ -114,10 +114,39 @@ pub fn ensure_cache_tag(directory: &File) -> Result<()> {
     }
     Ok(())
 }
+
+/// Remove `CACHEDIR.TAG` from a directory if it is the tag nook writes: a
+/// regular file with exactly that content. A tag with other content, or a
+/// link of that name, is kept.
+pub fn remove_cache_tag(directory: &File) -> Result<()> {
+    let tag = match openat(
+        directory,
+        "CACHEDIR.TAG",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(tag) => File::from(tag),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = fstat(&tag)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+        || metadata.st_size != CACHE_DIRECTORY_TAG.len() as i64
+    {
+        return Ok(());
+    }
+    let mut content = Vec::with_capacity(CACHE_DIRECTORY_TAG.len() + 1);
+    tag.take(CACHE_DIRECTORY_TAG.len() as u64 + 1)
+        .read_to_end(&mut content)?;
+    if content == CACHE_DIRECTORY_TAG.as_bytes() {
+        unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty())?;
+    }
+    Ok(())
+}
 use std::{
     ffi::CStr,
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     os::unix::{fs::PermissionsExt, io::AsRawFd},
     path::{Path, PathBuf},
 };
@@ -322,7 +351,10 @@ fn make_directory_removable(directory: &OwnedFd, owner: u32, mode: u32) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, os::unix::fs::symlink};
+    use std::{
+        collections::BTreeMap,
+        os::unix::fs::{FileTypeExt, symlink},
+    };
 
     fn profile(state: &Path) -> Profile {
         Profile {
@@ -491,6 +523,50 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&outside).unwrap(), "host file");
         assert!(!temporary.path().join("missing").exists());
+    }
+
+    #[test]
+    fn only_nooks_own_cache_tag_is_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (path, directory) =
+            open_directory_beneath(&temporary.path().join("state"), Path::new("volume")).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        remove_cache_tag(&directory).unwrap();
+
+        ensure_cache_tag(&directory).unwrap();
+        remove_cache_tag(&directory).unwrap();
+        assert!(fs::symlink_metadata(&tag).is_err());
+
+        // A tag someone else wrote stays, even if it starts like nook's.
+        for content in [
+            "Signature: 8a477f597d28d172789f06886806bc55\n".to_owned(),
+            format!("{CACHE_DIRECTORY_TAG}# extra\n"),
+        ] {
+            fs::write(&tag, &content).unwrap();
+            remove_cache_tag(&directory).unwrap();
+            assert_eq!(fs::read_to_string(&tag).unwrap(), content);
+        }
+        fs::remove_file(&tag).unwrap();
+
+        // A link to a file with nook's tag is neither removed nor followed.
+        let outside = temporary.path().join("outside");
+        fs::write(&outside, CACHE_DIRECTORY_TAG).unwrap();
+        symlink(&outside, &tag).unwrap();
+        remove_cache_tag(&directory).unwrap();
+        assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), CACHE_DIRECTORY_TAG);
+        fs::remove_file(&tag).unwrap();
+
+        // A FIFO of that name is kept, and opening it doesn't block the launch.
+        nix::unistd::mkfifo(&tag, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(remove_cache_tag(&directory).is_ok()));
+        assert_eq!(
+            receiver.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "remove_cache_tag blocked on a FIFO"
+        );
+        assert!(fs::symlink_metadata(&tag).unwrap().file_type().is_fifo());
     }
 
     #[test]

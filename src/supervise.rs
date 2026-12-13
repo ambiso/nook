@@ -996,13 +996,19 @@ fn resolve_managed_mounts(
 
 /// Create a managed volume beneath its anchor and return its path. A cache
 /// volume gets a CACHEDIR.TAG on every launch, so volumes created before it
-/// was marked get one too. The tag only helps backup tools, so failing to
-/// write it is a warning, not a launch error.
+/// was marked get one too; any other volume loses the tag nook wrote. The tag
+/// only helps backup tools, so failing to change it is a warning, not a
+/// launch error.
 fn managed_volume(anchor: &Path, relative: &Path, cache: bool) -> Result<PathBuf> {
     let (path, directory) = crate::storage::open_directory_beneath(anchor, relative)?;
-    if cache && let Err(error) = crate::storage::ensure_cache_tag(&directory) {
+    let (action, result) = if cache {
+        ("write", crate::storage::ensure_cache_tag(&directory))
+    } else {
+        ("remove", crate::storage::remove_cache_tag(&directory))
+    };
+    if let Err(error) = result {
         eprintln!(
-            "nook-root: cannot write {}: {error}",
+            "nook-root: cannot {action} {}: {error}",
             path.join("CACHEDIR.TAG").display()
         );
     }

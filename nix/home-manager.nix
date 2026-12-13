@@ -149,7 +149,9 @@ let
           The volume holds only data that can be rebuilt (a Nix store, a
           package cache). nook writes a CACHEDIR.TAG into it at every launch,
           so backup tools that honour the Cache Directory Tagging
-          Specification skip it. Only profile and instance volumes accept it.
+          Specification skip it. Without it, nook removes the tag it wrote; a
+          CACHEDIR.TAG with other content stays. Only profile and instance
+          volumes accept it.
         '';
       };
     };
