@@ -2147,6 +2147,7 @@ pub fn enter(
             profile.guest_uid()?,
             profile.get("entry")?,
             command,
+            crate::landlock::Mode::of(profile),
         );
     }
     run.arg("--").arg(profile.get("entry")?).args(command);
