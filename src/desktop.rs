@@ -16,8 +16,13 @@
 //! openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV), so a
 //! guest cannot redirect the reader to host files with symlinks or mounts,
 //! and FIFOs or oversized files cannot stall or exhaust it.
+//!
+//! Before reading any guest file, the sync restricts itself with Landlock to
+//! reading the guest homes it exports and writing its own output directories
+//! (see [`crate::landlock`]).
 
 use crate::config::{Profile, Result};
+use crate::landlock;
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, fstat, open, openat2};
 use std::{
     collections::BTreeSet,
@@ -431,16 +436,31 @@ struct Export {
     icon: Option<Vec<u8>>,
 }
 
-/// Collect exportable entries from the guest's main home. Problems with
-/// individual guest files skip those files; the guest controls them.
-fn guest_entries(home_path: &Path) -> Result<Vec<Export>> {
-    let home = File::from(open(
+fn open_home(home_path: &Path) -> Result<File> {
+    Ok(File::from(open(
         home_path,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-    )?);
+    )?))
+}
+
+/// The main home a profile exports from, opened before the sync restricts
+/// itself, or `None` when the profile exports nothing.
+fn exported_home(profile: &Profile) -> Result<Option<File>> {
+    if !profile.flag("exportDesktopEntries") {
+        return Ok(None);
+    }
+    profile
+        .persistent_home("main")?
+        .map(|home| open_home(&home))
+        .transpose()
+}
+
+/// Collect exportable entries from the guest's main home. Problems with
+/// individual guest files skip those files; the guest controls them.
+fn guest_entries(home: &File) -> Result<Vec<Export>> {
     let applications = match resolve_beneath(
-        &home,
+        home,
         Path::new(".local/share/applications"),
         OFlags::RDONLY | OFlags::DIRECTORY,
     ) {
@@ -472,10 +492,7 @@ fn guest_entries(home_path: &Path) -> Result<Vec<Export>> {
         else {
             continue;
         };
-        let icon = entry
-            .icon
-            .as_deref()
-            .and_then(|name| find_icon(&home, name));
+        let icon = entry.icon.as_deref().and_then(|name| find_icon(home, name));
         exports.push(Export { id, entry, icon });
     }
     Ok(exports)
@@ -713,17 +730,18 @@ fn prune_entries(directory: &Path, profile: Option<&str>, keep: &BTreeSet<String
     Ok(())
 }
 
-fn sync_profile(profile: &Profile, data: &Path, claimed: &BTreeSet<String>) -> Result<()> {
+fn sync_profile(
+    profile: &Profile,
+    home: Option<&File>,
+    data: &Path,
+    claimed: &BTreeSet<String>,
+) -> Result<()> {
     let name = profile.get("name")?;
     let applications = data.join("applications").join(NAMESPACE);
     let icons = data.join(NAMESPACE).join("icons").join(name);
-    let exports = if profile.flag("exportDesktopEntries") {
-        match profile.persistent_home("main")? {
-            Some(home) => guest_entries(&home)?,
-            None => Vec::new(),
-        }
-    } else {
-        Vec::new()
+    let exports = match home {
+        Some(home) => guest_entries(home)?,
+        None => Vec::new(),
     };
     let launcher = profile.get("desktopExec").unwrap_or_default();
     let exports = if launcher.starts_with('/')
@@ -775,15 +793,24 @@ pub fn sync(profiles: &[Profile], only: Option<&str>) -> Result<()> {
         &host_data_directories(&data),
         &data.join("applications").join(NAMESPACE),
     );
-    let mut configured = BTreeSet::new();
-    let mut failures = 0;
+    let mut selected = Vec::new();
     for profile in profiles {
         let name = profile.get("name")?;
-        configured.insert(name.to_owned());
-        if only.is_some_and(|only| only != name) {
-            continue;
+        if only.is_none_or(|only| only == name) {
+            selected.push((profile, exported_home(profile)));
         }
-        if let Err(error) = sync_profile(profile, &data, &claimed) {
+    }
+    restrict(&data, &selected)?;
+    let mut configured = BTreeSet::new();
+    for profile in profiles {
+        configured.insert(profile.get("name")?.to_owned());
+    }
+    let mut failures = 0;
+    for (profile, home) in selected {
+        let name = profile.get("name")?;
+        if let Err(error) =
+            home.and_then(|home| sync_profile(profile, home.as_ref(), &data, &claimed))
+        {
             eprintln!("nk: cannot export desktop entries of {name}: {error}");
             failures += 1;
         }
@@ -803,6 +830,39 @@ pub fn sync(profiles: &[Profile], only: Option<&str>) -> Result<()> {
     if failures > 0 {
         return Err("some desktop entries could not be exported".into());
     }
+    Ok(())
+}
+
+/// Give up everything but reading the exported guest homes and writing
+/// Nook's own output directories, which are created first.
+fn restrict(data: &Path, selected: &[(&Profile, Result<Option<File>>)]) -> Result<()> {
+    let mut rules = landlock::Rules {
+        scope_signals: true,
+        ..Default::default()
+    };
+    for directory in [
+        data.join("applications").join(NAMESPACE),
+        data.join(NAMESPACE).join("icons"),
+    ] {
+        fs::create_dir_all(&directory)?;
+        rules.write.push(open_home(&directory)?.into());
+    }
+    for (_, home) in selected {
+        if let Ok(Some(home)) = home {
+            rules.read.push(home.try_clone()?.into());
+        }
+    }
+    let mode = selected
+        .iter()
+        .map(|(profile, _)| landlock::Mode::of(profile))
+        .max()
+        .unwrap_or_default();
+    landlock::restrict(
+        rules,
+        landlock::Target::Process,
+        mode,
+        "the desktop entry sync",
+    )?;
     Ok(())
 }
 
@@ -1166,7 +1226,7 @@ mod tests {
         fs::write(icons.join("game.png"), &icon).unwrap();
         fs::write(root.path().join("host.png"), &icon).unwrap();
         symlink(root.path().join("host.png"), icons.join("linked.png")).unwrap();
-        let exports = guest_entries(&home).unwrap();
+        let exports = guest_entries(&open_home(&home).unwrap()).unwrap();
         let ids: Vec<_> = exports.iter().map(|export| export.id.as_str()).collect();
         assert_eq!(ids, ["game.desktop", "linked-icon.desktop"]);
         assert_eq!(
@@ -1179,6 +1239,10 @@ mod tests {
         let other = root.path().join("other");
         fs::create_dir_all(other.join(".local/share")).unwrap();
         symlink(&applications, other.join(".local/share/applications")).unwrap();
-        assert!(guest_entries(&other).unwrap().is_empty());
+        assert!(
+            guest_entries(&open_home(&other).unwrap())
+                .unwrap()
+                .is_empty()
+        );
     }
 }
