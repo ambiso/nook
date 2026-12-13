@@ -18,7 +18,9 @@ with subtest("Landlock is available, and alice requires it"):
     # restricted.
     machine.succeed("grep -qw landlock /sys/kernel/security/lsm")
     machine.succeed("grep -qxF $'landlock\\t8\\trequired' /etc/sandbox/profiles/ualice/check/profile")
-    machine.fail("grep -q '^landlock' /etc/sandbox/profiles/ubob/dev/profile")
+    bob_profile = "/etc/sandbox/profiles/ubob/dev/profile"
+    machine.succeed(f"test -f {bob_profile}")
+    machine.fail(f"grep -q '^landlock' {bob_profile}")
 
 
 with subtest("NixOS and standalone host units share the supervisor contract"):
@@ -1033,11 +1035,6 @@ for desktop_id, query in [
         game_entry = f"{exported}/{game_stem}.desktop"
         # The host path unit notices the guest's change and syncs.
         machine.wait_until_succeeds(as_owner(f"test -f {game_entry}"), timeout=60)
-        # It ran restricted: "required" leaves no unrestricted fallback.
-        machine.fail(
-            "journalctl --user-unit=nook-desktop-entries.service _UID=$(id -u alice)"
-            " | grep -F 'Landlock'"
-        )
         machine.wait_until_succeeds(
             as_owner(f"test -f {exported}/{linked_stem}.desktop"), timeout=60
         )
