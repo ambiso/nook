@@ -12,6 +12,15 @@ machine.wait_until_succeeds("test -S /run/user/1000/pipewire-0")
 machine.wait_until_succeeds("test -S /run/user/1000/pulse/native")
 
 
+with subtest("Landlock is available, and alice requires it"):
+    # alice's helpers fail without Landlock, so the checks below that sync
+    # desktop entries, delete an instance and complete directories run
+    # restricted.
+    machine.succeed("grep -qw landlock /sys/kernel/security/lsm")
+    machine.succeed("grep -qxF $'landlock\\t8\\trequired' /etc/sandbox/profiles/ualice/check/profile")
+    machine.fail("grep -q '^landlock' /etc/sandbox/profiles/ubob/dev/profile")
+
+
 with subtest("NixOS and standalone host units share the supervisor contract"):
     # The standalone installer can render its unit into an offline root. This
     # compares both real generators without changing the VM's active units.
@@ -1024,6 +1033,11 @@ for desktop_id, query in [
         game_entry = f"{exported}/{game_stem}.desktop"
         # The host path unit notices the guest's change and syncs.
         machine.wait_until_succeeds(as_owner(f"test -f {game_entry}"), timeout=60)
+        # It ran restricted: "required" leaves no unrestricted fallback.
+        machine.fail(
+            "journalctl --user-unit=nook-desktop-entries.service _UID=$(id -u alice)"
+            " | grep -F 'Landlock'"
+        )
         machine.wait_until_succeeds(
             as_owner(f"test -f {exported}/{linked_stem}.desktop"), timeout=60
         )

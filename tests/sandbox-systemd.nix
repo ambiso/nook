@@ -350,6 +350,9 @@ pkgs.testers.runNixOSTest {
         defaultApplications."x-scheme-handler/https" = [ "sandbox-url-test.desktop" ];
       };
       programs.nook.enable = true;
+      # The helpers that handle guest data fail instead of running without
+      # Landlock; bob keeps the default.
+      programs.nook.landlock = "required";
       programs.nook.defaults = { lib, ... }: {
         shell = lib.mkDefault pkgs.bashInteractive;
         gpu = lib.mkDefault false;
