@@ -2009,7 +2009,7 @@ pub fn delete(profile: &Profile, instance: &str) -> Result<i32> {
     crate::landlock::restrict(
         saved.removal_rules()?,
         crate::landlock::Target::Process,
-        crate::landlock::Mode::of(profile),
+        crate::landlock::MinimumAbi::of(profile)?,
         "instance deletion",
     )?;
     saved.remove_privileged(profile.host_uid()?)?;
@@ -2147,7 +2147,7 @@ pub fn enter(
             profile.guest_uid()?,
             profile.get("entry")?,
             command,
-            crate::landlock::Mode::of(profile),
+            crate::landlock::MinimumAbi::of(profile)?,
         );
     }
     run.arg("--").arg(profile.get("entry")?).args(command);

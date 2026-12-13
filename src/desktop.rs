@@ -852,15 +852,14 @@ fn restrict(data: &Path, selected: &[(&Profile, Result<Option<File>>)]) -> Resul
             rules.read.push(home.try_clone()?.into());
         }
     }
-    let mode = selected
-        .iter()
-        .map(|(profile, _)| landlock::Mode::of(profile))
-        .max()
-        .unwrap_or_default();
+    let mut minimum = landlock::MinimumAbi::default();
+    for (profile, _) in selected {
+        minimum = minimum.max(landlock::MinimumAbi::of(profile)?);
+    }
     landlock::restrict(
         rules,
         landlock::Target::Process,
-        mode,
+        minimum,
         "the desktop entry sync",
     )?;
     Ok(())

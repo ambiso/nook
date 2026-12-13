@@ -256,6 +256,7 @@ pkgs.testers.runNixOSTest {
       home.stateVersion = "26.05";
       programs.nook = {
         enable = true;
+        landlock.minimumAbi = null;
         sandboxes.dev = {
           shell = pkgs.bashInteractive;
           gpu = false;
@@ -350,9 +351,8 @@ pkgs.testers.runNixOSTest {
         defaultApplications."x-scheme-handler/https" = [ "sandbox-url-test.desktop" ];
       };
       programs.nook.enable = true;
-      # The helpers that handle guest data fail instead of running without
-      # Landlock; bob keeps the default.
-      programs.nook.landlock = "required";
+      # alice keeps the default: the helpers that handle guest data need the
+      # Landlock ABI of the VM's kernel. bob sets no minimum.
       programs.nook.defaults = { lib, ... }: {
         shell = lib.mkDefault pkgs.bashInteractive;
         gpu = lib.mkDefault false;

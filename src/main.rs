@@ -713,6 +713,8 @@ pub(crate) fn connect_completion(
         },
     )?;
     let failed = |error: io::Error| Unavailable::Failed(format!("Completion failed: {error}"));
+    let minimum = nook::landlock::MinimumAbi::of(profile)
+        .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
     let runtime = profile
         .runtime(instance)
         .map_err(|error| Unavailable::Failed(format!("Completion failed: {error}")))?;
@@ -722,8 +724,7 @@ pub(crate) fn connect_completion(
         wanted,
     )
     .map_err(failed)?;
-    completion_session::SocketSession::start(stream, nook::landlock::Mode::of(profile))
-        .map_err(failed)
+    completion_session::SocketSession::start(stream, minimum).map_err(failed)
 }
 
 #[derive(Clone)]
