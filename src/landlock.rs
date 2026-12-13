@@ -112,23 +112,49 @@ fn thread_count() -> std::io::Result<usize> {
 /// [`Target::Process`] restriction would leave other threads unrestricted.
 /// In [`Mode::BestEffort`], says so on standard error and continues.
 pub fn restrict(rules: Rules, target: Target, mode: Mode, what: &str) -> Result<Enforcement> {
-    let enforcement =
+    restrict_reporting(rules, target, mode, what, true)
+}
+
+/// [`restrict`] without the message in [`Mode::BestEffort`], for callers
+/// whose standard error is a full-screen terminal interface.
+pub fn restrict_quietly(
+    rules: Rules,
+    target: Target,
+    mode: Mode,
+    what: &str,
+) -> Result<Enforcement> {
+    restrict_reporting(rules, target, mode, what, false)
+}
+
+fn restrict_reporting(
+    rules: Rules,
+    target: Target,
+    mode: Mode,
+    what: &str,
+    report: bool,
+) -> Result<Enforcement> {
+    let (enforcement, all_threads) =
         apply(rules, target).map_err(|error| format!("Landlock for {what}: {error}"))?;
-    let problem = match enforcement {
-        (Enforcement::None, _) => Some("Landlock is not available"),
-        (_, false) => Some("Landlock cannot restrict its other threads (needs Linux 7.0)"),
+    let problem = match (enforcement, all_threads) {
+        (Enforcement::None, _) => Some(("Landlock is not available", "without it")),
+        (_, false) => Some((
+            "Landlock cannot restrict this process's other threads before Linux 7.0",
+            "with only its current thread restricted",
+        )),
         _ => None,
     };
     match (problem, mode) {
-        (Some(problem), Mode::Required) => Err(format!(
+        (Some((problem, _)), Mode::Required) => Err(format!(
             "{problem}, and programs.nook.landlock is \"required\"; refusing to run {what}"
         )
         .into()),
-        (Some(problem), Mode::BestEffort) => {
-            eprintln!("nook: {problem}; {what} runs without it");
-            Ok(enforcement.0)
+        (Some((problem, how)), Mode::BestEffort) => {
+            if report {
+                eprintln!("nook: {problem}; {what} runs {how}");
+            }
+            Ok(enforcement)
         }
-        (None, _) => Ok(enforcement.0),
+        (None, _) => Ok(enforcement),
     }
 }
 
