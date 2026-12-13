@@ -235,6 +235,32 @@ do not need those runtimes. Nook sets no per-instance CPU, memory, I/O or
 process ceilings, so a hostile workload can exhaust host resources. Apply
 host systemd limits when those properties are part of the threat model.
 
+### Landlock for host helpers
+
+Host helpers that handle guest data restrict themselves with Landlock once
+they have opened what they need. The rules are opened with the same
+symlink-refusing resolution as the reads themselves. Everything else is denied:
+other files, TCP and UDP ports, and abstract UNIX sockets. On kernels with
+Landlock ABI 9 or later, pathname UNIX sockets are denied too.
+
+| Helper | Runs as | Keeps |
+| --- | --- | --- |
+| Desktop entry sync (`nk sync-desktop-entries`) | owner | Reading the exported main homes; writing `~/.local/share/applications/nook-sandbox` and `~/.local/share/nook-sandbox/icons` |
+| Instance deletion (`nook-root delete`) | root | Listing and removing entries beneath the profile's `instances` directory |
+| Entry terminal forwarder (`nook-root enter`) | root | Its open descriptors only; it may still signal `systemd-run` |
+| Selector directory completion | owner | Its socket and channel, in the reading thread only |
+
+The selector's other threads stay unrestricted, because the selector later
+starts `pkexec`. The supervisor (`nook-root serve`) is not restricted. The
+non-interactive entry path relays nothing itself and is not restricted either.
+
+`programs.nook.landlock` decides what happens when the kernel cannot enforce
+a restriction. With `"best-effort"` (the default), the helper runs without it
+and says so on standard error; the selector does not report it. With
+`"required"`, the helper fails. A whole-process restriction also needs Linux
+7.0 or later when the helper has more than one thread. Check that
+`/sys/kernel/security/lsm` lists `landlock`.
+
 The Nix store is shared read-only. Mutable homes, build output, caches, and
 rootless Podman storage are separate. `bindMounts` adds deliberate exceptions:
 
