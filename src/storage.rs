@@ -6,7 +6,7 @@ use crate::config::{Profile, Result};
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, mkdirat, open, openat2,
+        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, mkdirat, open, openat, openat2,
         renameat, statat, unlinkat,
     },
 };
@@ -49,6 +49,12 @@ const MAX_LOOKUP_RETRIES: u32 = 1024;
 /// below the configured anchor. Call this with the sandbox owner's credentials
 /// when the resulting volume is owner-managed.
 pub fn ensure_directory_beneath(root_path: &Path, relative: &Path) -> Result<PathBuf> {
+    Ok(open_directory_beneath(root_path, relative)?.0)
+}
+
+/// Like `ensure_directory_beneath`, but also return the directory, opened
+/// through the same checked lookup.
+pub fn open_directory_beneath(root_path: &Path, relative: &Path) -> Result<(PathBuf, File)> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
@@ -77,11 +83,41 @@ pub fn ensure_directory_beneath(root_path: &Path, relative: &Path) -> Result<Pat
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )?);
     }
-    Ok(canonical.join(relative))
+    Ok((canonical.join(relative), directory))
+}
+
+/// The Cache Directory Tagging Specification's tag: <https://bford.info/cachedir/>.
+pub const CACHE_DIRECTORY_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by nook.
+# For information about cache directory tags, see:
+#    https://bford.info/cachedir/
+";
+
+/// Create `CACHEDIR.TAG` in a directory unless an entry of that name exists.
+/// An existing entry, even a symlink, is left alone and never followed.
+pub fn ensure_cache_tag(directory: &File) -> Result<()> {
+    let tag = match openat(
+        directory,
+        "CACHEDIR.TAG",
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    ) {
+        Ok(tag) => tag,
+        Err(rustix::io::Errno::EXIST) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = File::from(tag).write_all(CACHE_DIRECTORY_TAG.as_bytes()) {
+        // Without the signature the tag is useless, and its existence would
+        // stop the next launch from writing it.
+        let _ = unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty());
+        return Err(error.into());
+    }
+    Ok(())
 }
 use std::{
     ffi::CStr,
     fs::{self, File},
+    io::Write,
     os::unix::{fs::PermissionsExt, io::AsRawFd},
     path::{Path, PathBuf},
 };
@@ -420,6 +456,41 @@ mod tests {
         assert!(ensure_directory_beneath(&anchor, Path::new("escape/new")).is_err());
         assert!(!outside.join("new").exists());
         assert!(ensure_directory_beneath(&anchor, Path::new("../outside/new")).is_err());
+    }
+
+    #[test]
+    fn cache_tags_are_created_once_and_never_follow_links() {
+        let temporary = tempfile::tempdir().unwrap();
+        let anchor = temporary.path().join("state");
+        let (path, directory) =
+            open_directory_beneath(&anchor, Path::new("shared/volumes/store")).unwrap();
+        ensure_cache_tag(&directory).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        let content = fs::read_to_string(&tag).unwrap();
+        assert_eq!(content, CACHE_DIRECTORY_TAG);
+        assert_eq!(
+            content.lines().next(),
+            Some("Signature: 8a477f597d28d172789f06886806bc55")
+        );
+
+        // An existing tag is kept as it is.
+        fs::write(&tag, "edited").unwrap();
+        ensure_cache_tag(&directory).unwrap();
+        assert_eq!(fs::read_to_string(&tag).unwrap(), "edited");
+
+        // A symlink planted in the volume is neither followed nor replaced,
+        // whether its target exists or not.
+        let outside = temporary.path().join("outside");
+        fs::write(&outside, "host file").unwrap();
+        for target in [outside.clone(), temporary.path().join("missing")] {
+            fs::remove_file(&tag).unwrap();
+            symlink(&target, &tag).unwrap();
+            ensure_cache_tag(&directory).unwrap();
+            assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
+            assert_eq!(fs::read_link(&tag).unwrap(), target);
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "host file");
+        assert!(!temporary.path().join("missing").exists());
     }
 
     #[test]
