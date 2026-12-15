@@ -242,13 +242,11 @@ mod tests {
         let (host, mut guest) = UnixStream::pair().unwrap();
         let mut session = SocketSession::start_counting_from(u64::MAX - 1, host).unwrap();
         // The last question that can be counted is asked and answered.
+        // Observe the queue directly so shutdown cannot discard a write before we check it.
+        let (questions, queued) = mpsc::channel();
+        session.questions = questions;
         assert_eq!(session.ask(Path::new("/etc")), Ok(u64::MAX));
-        // Read before answering: the writer thread sends the question, and
-        // dropping the session would otherwise shut the socket down before
-        // it was written.
-        let mut asked = vec![0; 5];
-        guest.read_exact(&mut asked).unwrap();
-        assert_eq!(asked, b"/etc\0");
+        assert_eq!(queued.try_recv().unwrap(), b"/etc\0");
         guest.write_all(b"0\0nixos\0\0").unwrap();
         assert_eq!(
             next(&mut session),
@@ -263,10 +261,7 @@ mod tests {
             session.ask(Path::new("/home")),
             Err("Completion failed: the connection to the instance reached its limit. Tab again: reconnect.".into())
         );
-        drop(session);
-        let mut sent = Vec::new();
-        guest.read_to_end(&mut sent).unwrap();
-        assert_eq!(sent, b"");
+        assert_eq!(queued.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
     #[test]
