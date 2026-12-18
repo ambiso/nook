@@ -1436,7 +1436,12 @@ for desktop_id, query in [
     machine.succeed(f"grep -q resumed-42 {resume_log}")
     assert resume_reports(resume_log) == []
 
-    # A shell in a guest directory: reported with --cwd, cleared on exit.
+    # Terminal output alone does not make redirected input interactive.
+    resume_log = "/tmp/resume-stdin.log"
+    assert resume_terminal("sleep 2", "nk launch resumable < /dev/null", resume_log) == 0
+    assert resume_reports(resume_log) == []
+
+    # A configured directory keeps the normal entry fallback on restore.
     shell_keys = (
         "sleep 3; printf 'echo dir-$PWD-$((6*7))\\r'; sleep 3; printf 'exit\\r'; sleep 2"
     )
@@ -1444,7 +1449,8 @@ for desktop_id, query in [
     assert resume_terminal(shell_keys, "nk launch resumable --cwd /etc", resume_log) == 0
     machine.succeed(f"grep -q dir-/etc-42 {resume_log}")
     reports = resume_reports(resume_log)
-    reported = ["nk", "resume", "-v1", "resumable", "main", "--cwd", "/etc"]
+    resume_base = ["nk", "resume", "-v1", "resumable", "main"]
+    reported = resume_base + ["--prefer-cwd", "/etc"]
     assert [r.get("argv", r.get("clear")) for r in reports] == [reported, "1"], reports
     assert all(r["pid"] == reports[0]["pid"] for r in reports), reports
 
@@ -1458,12 +1464,26 @@ for desktop_id, query in [
         "1",
     ]
 
+    # If the directory was missing on the first launch, replaying the
+    # reported arguments must still open a shell in the guest home.
+    command = "nk launch resumable --cwd /nonexistent"
+    for phase in ["launch", "restore"]:
+        resume_log = f"/tmp/resume-fallback-{phase}.log"
+        assert resume_terminal(shell_keys, command, resume_log) == 0
+        machine.succeed(f"grep -q dir-/home/alice-42 {resume_log}")
+        reports = resume_reports(resume_log)
+        assert reports[0]["argv"] == resume_base + ["--prefer-cwd", "/nonexistent"]
+        assert reports[1]["clear"] == "1"
+        command = shlex.join(reports[0]["argv"])
+
     # nk resume still runs a command after --, and reports nothing for it.
     resume_log = "/tmp/resume-argv.log"
     assert (
         resume_terminal(
             "sleep 10",
-            shlex.join(reported + ["--", "bash", "-c", "echo argv-$PWD-$((6*7))"]),
+            shlex.join(
+                resume_base + ["--cwd", "/etc", "--", "bash", "-c", "echo argv-$PWD-$((6*7))"]
+            ),
             resume_log,
         )
         == 0

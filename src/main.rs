@@ -69,8 +69,9 @@ enum Action {
     /// Terminals that implement the program resume protocol (OSC 7577) run
     /// this after they restart, as `nk` reported it. `-v1` names the version
     /// of the arguments after it; each version keeps its meaning for good:
-    /// `nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]`. Only
-    /// sandboxes with `resume` enabled accept it.
+    /// `nk resume -v1 PROFILE INSTANCE [--cwd DIR | --prefer-cwd DIR] [-- ARGV...]`.
+    /// Only sandboxes with `resume` enabled accept it. `--prefer-cwd` is for
+    /// shells only and preserves the original fallback to home.
     Resume(Resume),
     /// Stop an instance; ephemeral homes are deleted on shutdown
     Stop(Stop),
@@ -530,13 +531,12 @@ fn bring_up(
 }
 
 #[derive(Clone, Copy)]
-enum EntryPoint {
+enum EntryPoint<'a> {
     Command,
     Shell,
     Desktop,
-    /// The guest's resume launcher: the command is the directory (empty for
-    /// the home), then the program and its arguments, if any.
-    Resume,
+    /// Keep the original directory policy when reporting a resumed shell.
+    Resume(&'a resume::V1),
 }
 
 fn privileged_helper(profile: &Profile) -> Result<PathBuf> {
@@ -563,7 +563,7 @@ fn launch(
     instance: &str,
     command: &[String],
     start_if_stopped: bool,
-    entry_point: EntryPoint,
+    entry_point: EntryPoint<'_>,
     choice: entry_directory::Choice<'_>,
 ) -> Result<i32> {
     // Tell a terminal that tracks programs (OSC 7501) while the instance
@@ -592,7 +592,7 @@ fn enter_instance(
     instance: &str,
     command: &[String],
     start_if_stopped: bool,
-    entry_point: EntryPoint,
+    entry_point: EntryPoint<'_>,
     choice: entry_directory::Choice<'_>,
     status: &program_status::Record,
 ) -> Result<i32> {
@@ -619,7 +619,7 @@ fn enter_instance(
             EntryPoint::Desktop => Some(running.get("desktopLauncher").map_err(
                 |_| "the running instance predates desktop entry launching; restart it",
             )?),
-            EntryPoint::Resume => Some(
+            EntryPoint::Resume(_) => Some(
                 running
                     .get("resumeLauncher")
                     .map_err(|_| "the running instance predates resume; restart it")?,
@@ -627,6 +627,11 @@ fn enter_instance(
         };
     if let Some(executable) = executable {
         arguments.push(executable.to_owned());
+    }
+    if let EntryPoint::Resume(session) = entry_point {
+        // Only strict directories go to the launcher. The normal entry script
+        // handles --prefer-cwd before the launcher runs.
+        arguments.push(session.cwd.clone().unwrap_or_default());
     }
     arguments.extend_from_slice(command);
     // pkexec replaces the host working directory. Translate it while still
@@ -655,16 +660,19 @@ fn enter_instance(
     // session killed by SIGHUP, SIGTERM or SIGKILL keeps it too, and so does
     // one whose main or named instance stopped: the entry helper then returns
     // 0. A stopped ephemeral instance is gone, so its session is forgotten.
-    let session = resumable_session(profile, instance, command, entry_point, &entry.start);
-    let reporter = session.as_ref().and_then(|_| {
-        // The running generation decides: it holds the launcher `nk resume`
-        // enters through, which an instance started before `resume` was
-        // turned on lacks until it restarts or reloads.
-        resume::Reporter::new(running.flag("resume"), env::var("OSC7577_TOKEN").ok())
+    let reporter = resumable_session(
+        profile,
+        &running,
+        instance,
+        command,
+        entry_point,
+        &entry.start,
+    )
+    .and_then(|session| {
+        let reporter = resume::Reporter::new(env::var("OSC7577_TOKEN").ok())?;
+        reporter.report(&session);
+        Some(reporter)
     });
-    if let (Some(reporter), Some(session)) = (&reporter, &session) {
-        reporter.report(session);
-    }
     let exit = enter.status();
     if let Some(reporter) = &reporter
         && resume::forget(
@@ -686,29 +694,34 @@ fn enter_instance(
 /// reported either.
 fn resumable_session(
     profile: &Profile,
+    running: &Profile,
     instance: &str,
     command: &[String],
-    entry_point: EntryPoint,
+    entry_point: EntryPoint<'_>,
     start: &entry_directory::Start,
 ) -> Option<resume::V1> {
     use entry_directory::Start;
-    let directory = |path: &Path| entry_directory::valid_guest_path(path).map(str::to_owned);
-    let cwd = match entry_point {
+    // Current policy must allow resume and the pinned generation must support it.
+    if !profile.flag("resume") || !running.flag("resume") || !command.is_empty() {
+        return None;
+    }
+    match entry_point {
         EntryPoint::Desktop => return None,
-        EntryPoint::Resume => match command {
-            [cwd] => (!cwd.is_empty()).then(|| cwd.clone()),
-            _ => return None,
-        },
-        EntryPoint::Command | EntryPoint::Shell if !command.is_empty() => return None,
-        EntryPoint::Command | EntryPoint::Shell => match start {
-            Start::Home => None,
-            Start::Working(path) | Start::Configured(path) => Some(directory(path)?),
-        },
+        EntryPoint::Resume(session) => return Some(session.clone()),
+        EntryPoint::Command | EntryPoint::Shell => {}
+    }
+    let directory = |path: &Path| entry_directory::valid_guest_path(path).map(str::to_owned);
+    let (cwd, prefer_cwd) = match start {
+        Start::Home => (None, None),
+        Start::Working(path) => (Some(directory(path)?), None),
+        // Only the guest knows whether this directory could be entered.
+        Start::Configured(path) => (None, Some(directory(path)?)),
     };
     Some(resume::V1 {
         profile: profile.get("name").ok()?.to_owned(),
         instance: instance.to_owned(),
         cwd,
+        prefer_cwd,
         command: Vec::new(),
     })
 }
@@ -776,7 +789,7 @@ fn resume_session(profiles: &[Profile], request: Resume) -> Result<i32> {
         )
         .into());
     }
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !resume::interactive() {
         return Err("nk resume needs a terminal".into());
     }
     if let Some(gone) = gone_instance(profile, &session.instance, || {
@@ -785,15 +798,13 @@ fn resume_session(profiles: &[Profile], request: Resume) -> Result<i32> {
         return Err(gone.into());
     }
     let ephemeral = session.instance.starts_with("e-");
-    let mut command = vec![session.cwd.clone().unwrap_or_default()];
-    command.extend(session.command.iter().cloned());
     launch(
         profile,
         &session.instance,
-        &command,
+        &session.command,
         !ephemeral,
-        EntryPoint::Resume,
-        entry_directory::Choice::Override("~"),
+        EntryPoint::Resume(&session),
+        entry_directory::Choice::Override(session.prefer_cwd.as_deref().unwrap_or("~")),
     )
 }
 
@@ -1536,7 +1547,11 @@ mod tests {
         use entry_directory::Start;
         let profile = Profile {
             dir: PathBuf::new(),
-            values: [("name".to_owned(), "dev".to_owned())].into(),
+            values: [
+                ("name".to_owned(), "dev".to_owned()),
+                ("resume".to_owned(), "1".to_owned()),
+            ]
+            .into(),
             mounts: Vec::new(),
             host_environment: Vec::new(),
             session_rules: Vec::new(),
@@ -1544,9 +1559,35 @@ mod tests {
             pasta: Vec::new(),
         };
         let text = |parts: &[&str]| parts.iter().map(|&p| p.to_owned()).collect::<Vec<_>>();
+        let mut disabled = profile.clone();
+        disabled.values.remove("resume");
+        for (installed, running) in [
+            (&profile, &disabled),
+            (&disabled, &profile),
+            (&disabled, &disabled),
+        ] {
+            assert!(
+                resumable_session(
+                    installed,
+                    running,
+                    "n-x",
+                    &[],
+                    EntryPoint::Shell,
+                    &Start::Home
+                )
+                .is_none()
+            );
+        }
         let session = |command: &[&str], entry_point, start: &Start| {
-            resumable_session(&profile, "n-x", &text(command), entry_point, start)
-                .map(|session| session.arguments())
+            resumable_session(
+                &profile,
+                &profile,
+                "n-x",
+                &text(command),
+                entry_point,
+                start,
+            )
+            .map(|session| session.arguments())
         };
         let configured = Start::Configured(PathBuf::from("/etc/nixos"));
         assert_eq!(
@@ -1555,7 +1596,7 @@ mod tests {
         );
         assert_eq!(
             session(&[], EntryPoint::Command, &configured),
-            Some(text(&["dev", "n-x", "--cwd", "/etc/nixos"]))
+            Some(text(&["dev", "n-x", "--prefer-cwd", "/etc/nixos"]))
         );
         // Commands are never reported: a terminal would rerun them.
         assert_eq!(
@@ -1570,18 +1611,23 @@ mod tests {
             ),
             Some(text(&["dev", "n-x", "--cwd", "/home/me/src"]))
         );
-        assert_eq!(
-            session(&["/srv"], EntryPoint::Resume, &Start::Home),
-            Some(text(&["dev", "n-x", "--cwd", "/srv"]))
-        );
-        assert_eq!(
-            session(&["/srv", "vim"], EntryPoint::Resume, &Start::Home),
-            None
-        );
-        assert_eq!(
-            session(&[""], EntryPoint::Resume, &Start::Home),
-            Some(text(&["dev", "n-x"]))
-        );
+        for args in [
+            &["dev", "n-x"][..],
+            &["dev", "n-x", "--cwd", "/srv"],
+            &["dev", "n-x", "--prefer-cwd", "/srv"],
+            &["dev", "n-x", "--", "vim"],
+        ] {
+            let saved = resume::V1::parse(&text(args)).unwrap();
+            let report = resumable_session(
+                &profile,
+                &profile,
+                "n-x",
+                &saved.command,
+                EntryPoint::Resume(&saved),
+                &Start::Home,
+            );
+            assert_eq!(report, saved.command.is_empty().then_some(saved));
+        }
         assert_eq!(session(&["-c", "x"], EntryPoint::Shell, &Start::Home), None);
         assert_eq!(session(&["./run"], EntryPoint::Command, &Start::Home), None);
         assert_eq!(

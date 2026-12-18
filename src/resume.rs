@@ -26,9 +26,9 @@ const REPORT_LIMIT: usize = 2048;
 /// The most `argv` elements every terminal must accept.
 const ARGUMENT_LIMIT: usize = 64;
 
-/// `nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV…]`. Frozen: a change
-/// to what these arguments mean or accept is a new version.
-#[derive(Parser, Debug, PartialEq, Eq)]
+/// The v1 argument format. Once released, changing the accepted arguments
+/// or their meaning requires a new version.
+#[derive(Parser, Clone, Debug, PartialEq, Eq)]
 #[command(name = "nk resume -v1", disable_version_flag = true)]
 pub struct V1 {
     /// The profile, as in the catalog
@@ -39,6 +39,10 @@ pub struct V1 {
     /// The absolute guest directory to start in; it must exist
     #[arg(long, value_name = "DIR", value_parser = parse_directory)]
     pub cwd: Option<String>,
+    /// Try this guest directory for a shell, falling back to home as on entry
+    #[arg(long, value_name = "DIR", value_parser = parse_directory)]
+    #[arg(conflicts_with_all = ["cwd", "command"])]
+    pub prefer_cwd: Option<String>,
     /// The program to run and its arguments; without them, the shell
     #[arg(last = true, value_name = "ARGV")]
     pub command: Vec<String>,
@@ -68,6 +72,9 @@ impl V1 {
         if let Some(directory) = &self.cwd {
             arguments.extend(["--cwd".to_owned(), directory.clone()]);
         }
+        if let Some(directory) = &self.prefer_cwd {
+            arguments.extend(["--prefer-cwd".to_owned(), directory.clone()]);
+        }
         if !self.command.is_empty() {
             arguments.push("--".to_owned());
             arguments.extend(self.command.iter().cloned());
@@ -92,16 +99,20 @@ pub fn valid_program(program: &str) -> bool {
         && !program.chars().any(char::is_control)
 }
 
-/// Reports for one `nk` process, when the profile allows resuming and the
-/// terminal gave `nk` a token. Nothing is reported otherwise.
+/// Registration and restore both require an interactive terminal.
+pub fn interactive() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// Reports for an interactive `nk` process with a terminal-issued token.
 pub struct Reporter {
     token: String,
 }
 
 impl Reporter {
-    pub fn new(enabled: bool, token: Option<String>) -> Option<Self> {
+    pub fn new(token: Option<String>) -> Option<Self> {
         let token = token.filter(|token| valid_token(token))?;
-        (enabled && io::stdout().is_terminal()).then_some(Self { token })
+        interactive().then_some(Self { token })
     }
 
     /// Register `nk resume -v1 <arguments>` for this process.
@@ -304,10 +315,13 @@ mod tests {
                 profile: "dev".into(),
                 instance: "n-work".into(),
                 cwd: Some("/home/me/src".into()),
+                prefer_cwd: None,
                 command: arguments(&["vim", "-S", "--cwd"]),
             }
         );
         assert_eq!(V1::parse(&request.arguments()).unwrap(), request);
+        let preferred = arguments(&["dev", "main", "--prefer-cwd", "/my project"]);
+        assert_eq!(V1::parse(&preferred).unwrap().arguments(), preferred);
         let shell = V1::parse(&arguments(&["dev", "main"])).unwrap();
         assert_eq!(shell.arguments(), arguments(&["dev", "main"]));
     }
@@ -321,6 +335,9 @@ mod tests {
             &["dev", "main", "--cwd", "~"],
             &["dev", "main", "--cwd", "~/src"],
             &["dev", "main", "--cwd", "/a/../b"],
+            &["dev", "main", "--prefer-cwd", "relative"],
+            &["dev", "main", "--prefer-cwd", "/a", "--cwd", "/b"],
+            &["dev", "main", "--prefer-cwd", "/a", "--", "vim"],
             &["dev", "--name", "work"],
             &["dev", "--instance", "main"],
             &["dev", "main", "--no-cwd"],
@@ -371,8 +388,7 @@ mod tests {
         assert!(!valid_token("abcdefghijklmnopqrstu"));
         assert!(!valid_token(&"a".repeat(65)));
         assert!(!valid_token("abcdefghijklmnopqrstu="));
-        assert!(Reporter::new(true, Some("short".into())).is_none());
-        assert!(Reporter::new(false, Some("abcdefghijklmnopqrstuv".into())).is_none());
-        assert!(Reporter::new(true, None).is_none());
+        assert!(Reporter::new(Some("short".into())).is_none());
+        assert!(Reporter::new(None).is_none());
     }
 }

@@ -587,10 +587,8 @@ let
         exec "$shell" "$@"
       '';
       shellEntry = if cfg.shellStatus == [ ] then "${lib.getExe shellPackage}" else "${shellLauncher}";
-      # `nk resume -v1` (program resume protocol) enters through this. The
-      # helper starts it in the home; the directory a terminal saved must
-      # still exist, with no fallback, as the protocol asks. Then the saved
-      # command runs, each argument as one, or the interactive shell.
+      # The entry script already handled --prefer-cwd with its usual fallback.
+      # Only a strict --cwd reaches this launcher as a nonempty directory.
       resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
         set -u
         directory=$1

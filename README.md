@@ -785,12 +785,15 @@ programs.nook.sandboxes.dev.resume = true;
 
 When `nk` starts an interactive shell in such a sandbox (`nk shell dev`, or
 `nk launch dev` without a command) on a terminal that gave it a resume token,
-it tells the terminal how to come back: `nk resume -v1 dev main`, with
-`--cwd DIR` when the shell started in a guest directory. When the shell ends,
-`nk` withdraws it. Closing the terminal keeps it, and so does a session that
-ends because its main or named instance stops (`nk stop`, a shutdown) or by
-SIGHUP, SIGTERM or SIGKILL. When an ephemeral instance stops, its session is
-withdrawn: it cannot come back. `nk` learns of a signal inside the sandbox only from the exit
+it reports `nk resume -v1 dev main` with the directory policy described below.
+Both stdin and stdout must be terminals. The current profile and the running
+instance must both have resume enabled. Disabling it stops new reports
+immediately. Enabling it for an older instance requires a restart or reload.
+
+When the shell exits normally, `nk` withdraws the report. The record survives
+a terminal closure, a stopped main or named instance, or a session ended by
+SIGHUP, SIGTERM or SIGKILL. A stopped ephemeral instance cannot come back, so
+`nk` withdraws that record. It learns of a signal in the guest only from the exit
 status, 128 plus the signal's number, so it cannot tell a shell killed that
 way from one that exits with 129, 137 or 143 itself: `exit` right after a
 command killed by SIGTERM keeps the session too.
@@ -804,14 +807,20 @@ a version never changes:
 
 ```sh
 nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]
+nk resume -v1 PROFILE INSTANCE --prefer-cwd DIR
 ```
 
 - `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
   is started; a named one comes back only while its saved home exists, an
   ephemeral one only while it still runs.
-- `--cwd` is an absolute guest directory. If it no longer exists, `nk resume`
-  fails rather than starting elsewhere. Without it, the session starts in the
-  home; the saved entry directory and the host directory do not apply.
+- `--cwd` requires the specified absolute guest directory to exist. Nook uses
+  this for a working directory translated from the host.
+- `--prefer-cwd` is for shells only. A saved entry directory or a directory
+  specified with `nk launch --cwd` or `nk shell --cwd` can be missing. Only
+  the guest knows whether it entered that directory. On each restore it
+  tries the same absolute path and falls back to home with a warning.
+- Without either option, the session starts in the guest home. Changes to
+  the saved entry directory and the host working directory do not apply.
 - `ARGV` runs as the program and its arguments, each one argument, as with
   `nk launch -- …`; its first word is a command name or an absolute path.
   Without it, the shell starts. `nk` never reports a command itself, and a
