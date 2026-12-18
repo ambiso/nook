@@ -37,7 +37,10 @@ __nook_status_precmd() {
 }
 
 __nook_status_exit() {
+  # The user's EXIT trap runs next and may depend on $?.
+  local exit_status=$?
   @report@ clear bash
+  return "$exit_status"
 }
 
 # bash expands PS0 in this shell right before it runs a command line: the

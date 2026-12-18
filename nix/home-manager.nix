@@ -586,8 +586,7 @@ let
         fi
         exec "$shell" "$@"
       '';
-      shellEntry =
-        if cfg.shellStatus == [ ] then "${lib.getExe shellPackage}" else "${shellLauncher}";
+      shellEntry = if cfg.shellStatus == [ ] then "${lib.getExe shellPackage}" else "${shellLauncher}";
       # `nk resume -v1` (program resume protocol) enters through this. The
       # helper starts it in the home; the directory a terminal saved must
       # still exist, with no fallback, as the protocol asks. Then the saved
@@ -1059,9 +1058,10 @@ let
             Shells whose interactive sessions report each command's state to
             the terminal through the program status protocol (OSC 7501):
             working while a command runs, then done, or error with its exit
-            status. Nook injects the integration when it starts the guest's
-            `$SHELL` interactively and that shell is listed here; the user's
-            own startup files still load first. Leave a shell out when it
+            status. The host terminal may display the command line, including
+            sensitive arguments. Nook loads the hooks for listed shells when
+            it starts the guest's `$SHELL` interactively. The user's own
+            startup files still load first. Leave a shell out when it
             already reports for itself. Terminals that do not implement the
             protocol ignore the reports.
           '';
