@@ -42,7 +42,10 @@ rustPlatform.buildRustPackage {
       ./tests/completions.py
     ];
   };
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    outputHashes."crossterm-0.29.0" = "sha256-XI1HM9xpS152Fx49TEvnnXNOJ7ikKWVQaYDxg+/ngOg=";
+  };
   nativeBuildInputs = [
     makeWrapper
     installShellFiles
