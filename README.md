@@ -769,7 +769,7 @@ programs.nook.sandboxes.dev.mounts = {
   build-store = {
     # source.scope = "instance"; is the default
     target = "/build-store";
-    # Rebuildable data: backups skip it.
+    # Backup tools configured to exclude caches can skip this data.
     cache = true;
   };
 
@@ -829,15 +829,16 @@ as the low-level interface for absolute host paths.
 Set `cache = true` on a `profile` or `instance` volume that holds only data
 that can be rebuilt, such as a Nix store or a package cache. At every launch,
 Nook writes a `CACHEDIR.TAG` into the volume's root unless an entry of that
-name exists. Backup tools that follow the
-[Cache Directory Tagging Specification](https://bford.info/cachedir/) skip the
-volume, for example borg, restic, and tar with `--exclude-caches`. The guest
-sees the tag at the root of the mount and may remove it; Nook writes it again
-at the next launch. Without `cache`, Nook removes the tag at launch if it is
-exactly the one Nook writes, so turning `cache` off takes effect too; a tag
-with other content stays. `host` and `hostHome` mounts do not accept `cache`,
-because Nook does not own those directories. A running instance needs a
-restart to pick up a changed `cache`.
+name exists. Borg, restic and GNU tar support the
+[Cache Directory Tagging Specification](https://bford.info/cachedir/) with
+`--exclude-caches`. The guest can change tags on writable mounts, so check
+your backups before relying on exclusions.
+
+When `cache` is off, Nook removes a tag that matches its own contents at the
+next launch of that volume. If removal fails, launch fails because backups
+could still skip the volume. Nook warns if it cannot create or inspect a tag.
+Other tags stay in place. Nook leaves the sandbox home and `host` and
+`hostHome` sources alone. Restart a running instance to apply a change.
 
 Resource limits apply at both systemd layers, so entered commands and guest
 services inherit them. For example, a workload that locks memory can use

@@ -1295,6 +1295,19 @@ for desktop_id, query in [
         f"{plain}/; chown alice: {plain}/CACHEDIR.TAG"
     )
 
+    # The volume is mounted read-only, so only removal of the stale tag
+    # requires write access. Refuse to start until it can be removed.
+    cache_unit = "sandbox-ualice-check@n-review.service"
+    machine.succeed(f"chmod 0555 {plain}")
+    machine.fail(launcher("launch check --name review -- true"))
+    machine.wait_until_succeeds(
+        f"journalctl -b -u {cache_unit} --no-pager | grep -F 'cannot remove {plain}/CACHEDIR.TAG'",
+        timeout=10,
+    )
+    machine.succeed(
+        f"test -f {plain}/CACHEDIR.TAG && chmod 0700 {plain} && systemctl reset-failed {cache_unit}"
+    )
+
     # Named homes persist independently. Ephemeral homes are clean and are
     # deleted when stopped, while explicitly shared host mounts remain shared.
     inside(
@@ -1304,6 +1317,8 @@ for desktop_id, query in [
         grep -Fx shared-volume /volumes/profile/marker
         test ! -e /volumes/instance/marker
         echo named-volume > /volumes/instance/marker
+        # The implicit home has no cache option, even if its tag matches.
+        cp /volumes/instance/CACHEDIR.TAG ~/CACHEDIR.TAG
         # The guest swaps the tag for a link to a host path; the next launch
         # must neither follow nor replace it.
         rm /volumes/instance/CACHEDIR.TAG
@@ -1329,6 +1344,7 @@ for desktop_id, query in [
         """
         test -e ~/named
         grep -Fx named-volume /volumes/instance/marker
+        test "$(cat ~/CACHEDIR.TAG)" = "$(cat /volumes/profile/CACHEDIR.TAG)"
         grep -Fx shared-volume /volumes/profile/marker
         test ! -e ~/persistent
         test -e ~/build/named-output

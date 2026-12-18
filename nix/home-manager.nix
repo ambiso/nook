@@ -147,11 +147,11 @@ let
         default = false;
         description = ''
           The volume holds only data that can be rebuilt (a Nix store, a
-          package cache). nook writes a CACHEDIR.TAG into it at every launch,
-          so backup tools that honour the Cache Directory Tagging
-          Specification skip it. Without it, nook removes the tag it wrote; a
-          CACHEDIR.TAG with other content stays. Only profile and instance
-          volumes accept it.
+          package cache). At launch, Nook adds CACHEDIR.TAG to mark it for
+          backup tools configured to skip caches. When disabled, Nook removes
+          its matching tag at the next launch and refuses to start if removal
+          fails. Other tags stay in place. Only profile and instance volumes
+          accept this option.
         '';
       };
     };

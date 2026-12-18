@@ -118,7 +118,28 @@ pub fn ensure_cache_tag(directory: &File) -> Result<()> {
 /// Remove `CACHEDIR.TAG` from a directory if it is the tag nook writes: a
 /// regular file with exactly that content. A tag with other content, or a
 /// link of that name, is kept.
-pub fn remove_cache_tag(directory: &File) -> Result<()> {
+pub fn remove_cache_tag(directory: &File, path: &Path) -> Result<()> {
+    match has_nook_cache_tag(directory) {
+        Ok(false) => return Ok(()),
+        Err(error) => {
+            // An unreadable entry might belong to another application.
+            eprintln!("nook-root: cannot inspect {}: {error}", path.display());
+            return Ok(());
+        }
+        Ok(true) => {}
+    }
+    match unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty()) {
+        // Another instance may have already cleared a shared volume's tag.
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(format!(
+            "cannot remove {}: {error}. Backups may still skip this volume",
+            path.display()
+        )
+        .into()),
+    }
+}
+
+fn has_nook_cache_tag(directory: &File) -> Result<bool> {
     let tag = match openat(
         directory,
         "CACHEDIR.TAG",
@@ -126,23 +147,21 @@ pub fn remove_cache_tag(directory: &File) -> Result<()> {
         Mode::empty(),
     ) {
         Ok(tag) => File::from(tag),
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(()),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(false),
         Err(error) => return Err(error.into()),
     };
     let metadata = fstat(&tag)?;
     if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
         || metadata.st_size != CACHE_DIRECTORY_TAG.len() as i64
     {
-        return Ok(());
+        return Ok(false);
     }
     let mut content = Vec::with_capacity(CACHE_DIRECTORY_TAG.len() + 1);
     tag.take(CACHE_DIRECTORY_TAG.len() as u64 + 1)
         .read_to_end(&mut content)?;
-    if content == CACHE_DIRECTORY_TAG.as_bytes() {
-        unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty())?;
-    }
-    Ok(())
+    Ok(content == CACHE_DIRECTORY_TAG.as_bytes())
 }
+
 use std::{
     ffi::CStr,
     fs::{self, File},
@@ -531,10 +550,10 @@ mod tests {
         let (path, directory) =
             open_directory_beneath(&temporary.path().join("state"), Path::new("volume")).unwrap();
         let tag = path.join("CACHEDIR.TAG");
-        remove_cache_tag(&directory).unwrap();
+        remove_cache_tag(&directory, &tag).unwrap();
 
         ensure_cache_tag(&directory).unwrap();
-        remove_cache_tag(&directory).unwrap();
+        remove_cache_tag(&directory, &tag).unwrap();
         assert!(fs::symlink_metadata(&tag).is_err());
 
         // A tag someone else wrote stays, even if it starts like nook's.
@@ -543,7 +562,7 @@ mod tests {
             format!("{CACHE_DIRECTORY_TAG}# extra\n"),
         ] {
             fs::write(&tag, &content).unwrap();
-            remove_cache_tag(&directory).unwrap();
+            remove_cache_tag(&directory, &tag).unwrap();
             assert_eq!(fs::read_to_string(&tag).unwrap(), content);
         }
         fs::remove_file(&tag).unwrap();
@@ -552,7 +571,7 @@ mod tests {
         let outside = temporary.path().join("outside");
         fs::write(&outside, CACHE_DIRECTORY_TAG).unwrap();
         symlink(&outside, &tag).unwrap();
-        remove_cache_tag(&directory).unwrap();
+        remove_cache_tag(&directory, &tag).unwrap();
         assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
         assert_eq!(fs::read_to_string(&outside).unwrap(), CACHE_DIRECTORY_TAG);
         fs::remove_file(&tag).unwrap();
@@ -560,7 +579,8 @@ mod tests {
         // A FIFO of that name is kept, and opening it doesn't block the launch.
         nix::unistd::mkfifo(&tag, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || sender.send(remove_cache_tag(&directory).is_ok()));
+        let fifo = tag.clone();
+        std::thread::spawn(move || sender.send(remove_cache_tag(&directory, &fifo).is_ok()));
         assert_eq!(
             receiver.recv_timeout(std::time::Duration::from_secs(10)),
             Ok(true),

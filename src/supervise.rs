@@ -1,6 +1,7 @@
 use crate::{
     config::{
-        Mount, MountSource, Profile, Result, safe_mount, valid_instance, valid_invocation_id,
+        ManagedVolume, Mount, MountSource, Profile, Result, safe_mount, valid_instance,
+        valid_invocation_id,
     },
     directory_completion, host_paths,
 };
@@ -958,20 +959,17 @@ fn resolve_managed_mounts(
                 MountSource::HostHome(path) => MountSource::HostHome(path.clone()),
                 MountSource::ProfilePath(volume) => {
                     let path = as_user(profile, || {
-                        managed_volume(state, &Path::new("shared").join(&volume.path), volume.cache)
+                        managed_volume(state, Path::new("shared"), volume)
                     })?;
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
                 MountSource::InstancePath(volume) => {
-                    let relative = Path::new(&volume.path);
                     let path = if persistent_home.is_some() {
                         // Main and named instances have the same storage model.
                         // Keeping the instance name in the path also makes the
                         // lifecycle boundary apparent during manual inspection.
                         let instance_root = Path::new("instances").join(instance);
-                        as_user(profile, || {
-                            managed_volume(state, &instance_root.join(relative), volume.cache)
-                        })?
+                        as_user(profile, || managed_volume(state, &instance_root, volume))?
                     } else {
                         // RuntimeDirectory is root-owned so unprivileged clients
                         // cannot replace the anchor before the supervisor opens it.
@@ -980,7 +978,7 @@ fn resolve_managed_mounts(
                         let anchor = runtime.join("volumes");
                         fs::create_dir_all(&anchor)?;
                         own(&anchor, profile.host_uid()?, profile.host_gid()?)?;
-                        as_user(profile, || managed_volume(&anchor, relative, volume.cache))?
+                        as_user(profile, || managed_volume(&anchor, Path::new(""), volume))?
                     };
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
@@ -994,23 +992,25 @@ fn resolve_managed_mounts(
         .collect()
 }
 
-/// Create a managed volume beneath its anchor and return its path. A cache
-/// volume gets a CACHEDIR.TAG on every launch, so volumes created before it
-/// was marked get one too; any other volume loses the tag nook wrote. The tag
-/// only helps backup tools, so failing to change it is a warning, not a
-/// launch error.
-fn managed_volume(anchor: &Path, relative: &Path, cache: bool) -> Result<PathBuf> {
-    let (path, directory) = crate::storage::open_directory_beneath(anchor, relative)?;
-    let (action, result) = if cache {
-        ("write", crate::storage::ensure_cache_tag(&directory))
+/// Resolve the mount as its owner. Only named volumes participate in cache
+/// tagging. The implicit instance home shares the storage layout but has
+/// no cache option, so leave its contents alone.
+fn managed_volume(anchor: &Path, parent: &Path, volume: &ManagedVolume) -> Result<PathBuf> {
+    let relative = parent.join(&volume.path);
+    let (path, directory) = crate::storage::open_directory_beneath(anchor, &relative)?;
+    if !volume.path.starts_with("volumes/") {
+        return Ok(path);
+    }
+
+    // Missing a tag costs backup space. Leaving our tag behind can instead
+    // cause a backup to omit data the owner now intends to keep.
+    let tag = path.join("CACHEDIR.TAG");
+    if volume.cache {
+        if let Err(error) = crate::storage::ensure_cache_tag(&directory) {
+            eprintln!("nook-root: cannot write {}: {error}", tag.display());
+        }
     } else {
-        ("remove", crate::storage::remove_cache_tag(&directory))
-    };
-    if let Err(error) = result {
-        eprintln!(
-            "nook-root: cannot {action} {}: {error}",
-            path.join("CACHEDIR.TAG").display()
-        );
+        crate::storage::remove_cache_tag(&directory, &tag)?;
     }
     Ok(path)
 }

@@ -500,7 +500,10 @@ impl Profile {
                 // A fifth field marks a managed volume as a cache directory.
                 let cache = match fields.len() {
                     4 => false,
-                    5 if fields[4] == "cache" && matches!(fields[1], "profile" | "instance") => {
+                    5 if fields[4] == "cache"
+                        && matches!(fields[1], "profile" | "instance")
+                        && fields[2].starts_with("volumes/") =>
+                    {
                         true
                     }
                     _ => return Err("invalid versioned mount record".into()),
@@ -1121,6 +1124,7 @@ mod tests {
         assert_eq!(mounts[0].source.to_string(), "profile:volumes/store:cache");
         assert_eq!(mounts[2].source.to_string(), "instance:volumes/data");
         for record in [
+            "rw\tinstance\thome\t/home/user\tcache\n",
             "rw\thost\t/source\t/a\tcache\n",
             "rw\thost-home\tProjects\t/a\tcache\n",
             "rw\tprofile\tvolumes/store\t/a\tCache\n",

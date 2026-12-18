@@ -469,6 +469,7 @@ pkgs.testers.runNixOSTest {
             cache = true;
           };
           profile-plain = {
+            readOnly = true;
             source.scope = "profile";
             target = "/volumes/plain";
           };
