@@ -73,6 +73,18 @@ def as_owner(command):
     return "su - alice -c " + shlex.quote("set -e; " + command)
 
 
+with subtest("desktop sync without exports only prunes existing outputs"):
+    machine.succeed(
+        as_owner(
+            'export XDG_DATA_HOME=$(mktemp -d); cd "$XDG_DATA_HOME"; '
+            "mkdir -m 0555 applications; mkdir -p nook-sandbox/icons/check; "
+            "touch nook-sandbox/icons/check/stale.png; "
+            "nk sync-desktop-entries check; "
+            "test ! -e applications/nook-sandbox; test ! -e nook-sandbox/icons/check"
+        )
+    )
+
+
 def completion_session(socket, questions):
     """Ask each question over one connection to the completion socket, as the
     owner, and return the records with NUL shown as `|`. Each question waits

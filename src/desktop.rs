@@ -794,17 +794,15 @@ pub fn sync(profiles: &[Profile], only: Option<&str>) -> Result<()> {
         &data.join("applications").join(NAMESPACE),
     );
     let mut selected = Vec::new();
+    let mut configured = BTreeSet::new();
     for profile in profiles {
         let name = profile.get("name")?;
+        configured.insert(name.to_owned());
         if only.is_none_or(|only| only == name) {
             selected.push((profile, exported_home(profile)));
         }
     }
     restrict(&data, &selected)?;
-    let mut configured = BTreeSet::new();
-    for profile in profiles {
-        configured.insert(profile.get("name")?.to_owned());
-    }
     let mut failures = 0;
     for (profile, home) in selected {
         let name = profile.get("name")?;
@@ -834,23 +832,28 @@ pub fn sync(profiles: &[Profile], only: Option<&str>) -> Result<()> {
 }
 
 /// Give up everything but reading the exported guest homes and writing
-/// Nook's own output directories, which are created first.
+/// Nook's own output directories, creating them first if we may export.
 fn restrict(data: &Path, selected: &[(&Profile, Result<Option<File>>)]) -> Result<()> {
     let mut rules = landlock::Rules {
         scope_signals: true,
         ..Default::default()
     };
-    for directory in [
-        data.join("applications").join(NAMESPACE),
-        data.join(NAMESPACE).join("icons"),
-    ] {
-        fs::create_dir_all(&directory)?;
-        rules.write.push(open_home(&directory)?.into());
-    }
     for (_, home) in selected {
         if let Ok(Some(home)) = home {
             rules.read.push(home.try_clone()?.into());
         }
+    }
+    for directory in [
+        data.join("applications").join(NAMESPACE),
+        data.join(NAMESPACE).join("icons"),
+    ] {
+        // A cleanup-only sync still needs to prune existing outputs.
+        if !rules.read.is_empty() {
+            fs::create_dir_all(&directory)?;
+        } else if !directory.try_exists()? {
+            continue;
+        }
+        rules.write.push(open_home(&directory)?.into());
     }
     let mode = selected
         .iter()

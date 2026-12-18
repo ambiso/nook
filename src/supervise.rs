@@ -2039,8 +2039,9 @@ pub fn enter(
     if !declared.starts_with("/nix/store/") || declared != fs::canonicalize(&profile.dir)? {
         return Err("entry helper accepts only profiles installed by the host module".into());
     }
-    // Authorization uses today's installed profile. Entry must use the guest's
-    // pinned generation, which can intentionally outlive a host rebuild.
+    // Authorization and the host terminal relay use today's installed profile.
+    // The guest command uses its pinned generation, which can outlive a rebuild.
+    let relay_mode = crate::landlock::Mode::of(profile);
     let running = profile.running_instance(instance)?;
     if expected_machine.is_some_and(|expected| running.boot_machine() != Some(expected)) {
         return Err("sandbox restarted before entry; retry the command".into());
@@ -2147,7 +2148,7 @@ pub fn enter(
             profile.guest_uid()?,
             profile.get("entry")?,
             command,
-            crate::landlock::Mode::of(profile),
+            relay_mode,
         );
     }
     run.arg("--").arg(profile.get("entry")?).args(command);

@@ -238,9 +238,10 @@ host systemd limits when those properties are part of the threat model.
 ### Landlock for host helpers
 
 Host helpers that handle guest data restrict themselves with Landlock once
-they have opened what they need. The rules are opened with the same
-symlink-refusing resolution as the reads themselves. Everything else is
-denied, as far as the running kernel's Landlock ABI goes:
+they have opened what they need. Filesystem rules use open directory
+descriptors. The desktop sync still resolves guest files beneath each
+opened home with `openat2`. Landlock leaves existing descriptors usable.
+The running kernel's ABI determines which new operations it can deny.
 
 | Denied | Landlock ABI | Linux |
 | --- | --- | --- |
@@ -260,6 +261,8 @@ can still use UDP and pathname UNIX sockets.
 | Entry terminal forwarder (`nook-root enter`) | root | Its open descriptors only; it may still signal `systemd-run` |
 | Selector directory completion | owner | Its socket and channel, in the reading thread only |
 
+The terminal relay takes its Landlock mode from the installed host profile.
+The guest command still uses the running instance's pinned generation.
 The selector's other threads stay unrestricted, because the selector later
 starts `pkexec`. The supervisor (`nook-root serve`) is not restricted. The
 non-interactive entry path relays nothing itself and is not restricted either.

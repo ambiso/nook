@@ -200,6 +200,7 @@ fn apply(rules: Rules, target: Target) -> Result<(Enforcement, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use landlock::{CompatLevel, Compatible};
     use std::fs::File;
     use std::net::TcpListener;
     use std::path::Path;
@@ -282,9 +283,10 @@ mod tests {
             return;
         };
         assert!(passwd, "files outside every rule must be denied");
-        // TCP needs ABI 4 (Linux 6.7).
+        // Best-effort silently ignores TCP before ABI 4 (Linux 6.7).
         if landlock::Ruleset::default()
-            .handle_access(AccessNet::BindTcp)
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessNet::ConnectTcp)
             .is_ok()
         {
             assert!(connect, "TCP connect must be denied");
