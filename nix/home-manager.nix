@@ -17,6 +17,48 @@ let
       lib.attrByPath [ "users" "users" homeConfig.home.username "uid" ] null osConfig;
   hostTimeZone = outer.host.timeZone;
   launcher = outer.package;
+  # Interface numbers identify a single HID interface, never a whole USB device.
+  devicePaths = {
+    input = "/dev/input";
+    hidraw = "/dev/hidraw*";
+    usb = "/dev/bus/usb";
+  };
+  deviceRuleType = types.submodule {
+    options = {
+      subsystem = lib.mkOption {
+        type = types.enum (builtins.attrNames devicePaths);
+        description = "Forward gamepad input nodes, raw HID interfaces or whole USB devices.";
+      };
+      properties = lib.mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Exact udev property matches, all required.";
+      };
+      vendor = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{4}");
+        default = null;
+        description = "USB vendor ID in hexadecimal.";
+      };
+      product = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{4}");
+        default = null;
+        description = "USB product ID in hexadecimal.";
+      };
+      interface = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{2}");
+        default = null;
+        description = "USB interface number in hexadecimal for an input or hidraw node.";
+      };
+      access = lib.mkOption {
+        type = types.enum [
+          "read"
+          "read-write"
+        ];
+        default = "read";
+        description = "Allow reads only or also writes, subject to the host owner's permissions.";
+      };
+    };
+  };
   desktopEnvironmentVariables = [
     "XDG_CURRENT_DESKTOP"
     "XDG_SESSION_DESKTOP"
@@ -675,8 +717,9 @@ let
               remountProcfs
               nixBuildLogs
               dnsSearch
-              devicePatterns
               ;
+            devicePatterns =
+              cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
             inherit hostTimeZone;
             inherit launcher;
@@ -803,6 +846,9 @@ let
             );
             portalAppId = "eu.ambiso.sandbox.profile_${lib.replaceStrings [ "-" ] [ "_" ] name}";
           }
+          // lib.optionalAttrs (cfg.deviceRules != [ ]) {
+            deviceRules = builtins.toJSON cfg.deviceRules;
+          }
           // lib.optionalAttrs cfg.directoryCompletion {
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
@@ -819,6 +865,21 @@ let
           }
         )
       );
+      ruleSubsystems = lib.unique (
+        map (
+          rule:
+          if rule.subsystem == "usb" && rule.interface != null then
+            throw "nook: ${name}: a USB device node grants all interfaces, use hidraw for an interface"
+          else if
+            rule.subsystem != "input" && rule.properties == { } && (rule.vendor == null || rule.product == null)
+          then
+            throw "nook: ${name}: deviceRules require USB vendor and product or udev properties"
+          else if lib.elem devicePaths.${rule.subsystem} (cfg.devices ++ cfg.devicePatterns) then
+            throw "nook: ${name}: remove the broad ${devicePaths.${rule.subsystem}} grant before using deviceRules"
+          else
+            rule.subsystem
+        ) cfg.deviceRules
+      );
       mountFile = pkgs.writeText "sandbox-mounts-${name}" (
         "nook-mounts-v2\n"
         + lib.concatMapStrings (
@@ -827,6 +888,13 @@ let
         + lib.concatMapStrings (path: "device\t${path}\t${path}\n") (
           lib.unique (lib.optionals cfg.gpu [ "/dev/dri" ] ++ cfg.devices)
         )
+        + lib.concatMapStrings (
+          subsystem:
+          let
+            path = devicePaths.${subsystem};
+          in
+          "device-rule\t${path}\t${path}\n"
+        ) ruleSubsystems
         + lib.concatMapStrings (pattern: "device-pattern\t${pattern}\t${pattern}\n") cfg.devicePatterns
       );
       profile = pkgs.runCommand "sandbox-profile-${name}" { } ''
@@ -1117,6 +1185,15 @@ let
           default = [ ];
           example = [ "/dev/kvm" ];
           description = "Host character devices or device directories to forward when accessible to the owner. Add /dev/kvm to allow hardware-accelerated virtual machines.";
+        };
+        deviceRules = lib.mkOption {
+          type = types.listOf deviceRuleType;
+          default = [ ];
+          description = ''
+            Select hotplug devices by udev properties or USB identity. Input rules
+            require ID_INPUT_JOYSTICK=1 and exclude keyboards and pointers.
+            Rules are additive. Remove broader grants from devices and devicePatterns.
+          '';
         };
         devicePatterns = lib.mkOption {
           type = types.listOf types.str;

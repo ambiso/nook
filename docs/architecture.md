@@ -106,9 +106,8 @@ devices, network and proxy setup, host access, persistent-home placement, and
 other launch-time settings cannot be changed live; Nook refuses the reload and
 logs `restart required`, but does not fail the host configuration switch. The
 instance keeps its pinned generation until it is stopped and launched again.
-Compatibility compares the actual parsed values,
-including ordinary binds, device lines, and device-pattern lines, rather than
-hashes. Guest UID/GID, home, and portal app identity also belong to that contract;
+Compatibility checks include ordinary binds, device paths, patterns and the
+full device rule policy. Guest UID/GID, home, and portal app identity also belong to that contract;
 entry commands, environment, system, and activation paths may change in place.
 Restarting `systemd-machined` or removing a profile from the next configuration
 does not stop an existing instance; instances run until explicitly stopped or
@@ -294,11 +293,19 @@ prepared in the enclosing source using the owner's credentials, without
 following symlinks or truncating existing files. The supervisor pins source
 inodes before mounting and uses owner ID mappings rather than exposing host root.
 
-The launcher forbids broad runtime/device mounts and host X11 sockets. Devices
-must be selected with `devices` or top-level character-device patterns such as
-`devicePatterns = [ "/dev/hidraw*" ]`. Only nodes accessible to the host owner
-are cloned, and the device helper updates them after hotplug or permission
-changes. Existing open handles keep the kernel's usual semantics.
+The launcher forbids broad runtime/device mounts and host X11 sockets. Use
+[`deviceRules`](../README.md#selective-device-forwarding) to select devices by
+host udev metadata. Explicit `devices` and top-level `devicePatterns` grants
+still work independently. New profiles with rules use a distinct mount record
+so older supervisors reject them.
+
+The supervisor checks the owner's access to the selected inode and stages a
+clone with the same device number. Read-only nodes belong to unmapped host
+root with read permission for the mapped group. The guest user cannot restore
+write permission with chmod. The helper rescans for hotplug and permission
+changes every second. Existing open handles keep the kernel's usual semantics.
+These checks do not mediate individual ioctls or prevent device number reuse
+between scans.
 
 ## Display, audio, and desktop integration
 

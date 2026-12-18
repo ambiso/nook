@@ -48,7 +48,10 @@ rustPlatform.buildRustPackage {
     installShellFiles
     pkg-config
   ];
-  buildInputs = [ dbus ];
+  buildInputs = [
+    dbus
+    systemd
+  ];
   nativeCheckInputs = [ cargo-deny ];
   postCheck = ''
     cargo deny --workspace --offline --locked check licenses

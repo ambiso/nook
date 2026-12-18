@@ -168,6 +168,7 @@
               bubblewrap
               pkg-config
               dbus.dev
+              systemd.dev
               dbus
               dconf
             ];

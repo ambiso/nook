@@ -96,7 +96,13 @@ default. Each GUI profile installs an application entry in your desktop launcher
 ```nix
 { pkgs, lib, ... }:
 let
-  controllers = [ "/dev/input" "/dev/uinput" "/dev/bus/usb" ];
+  controllers = [
+    {
+      subsystem = "input";
+      properties.ID_INPUT_JOYSTICK = "1";
+      access = "read-write"; # Rumble and other supported controller events
+    }
+  ];
 in
 {
   programs.nook = {
@@ -146,8 +152,7 @@ in
       exportDesktopEntries = true;
       startX = true;
       portals = true;
-      devices = controllers;
-      devicePatterns = [ "/dev/hidraw*" ];
+      deviceRules = controllers;
     };
     sandboxes.heroic = {
       packages = [ pkgs.heroic ];
@@ -155,8 +160,7 @@ in
       desktopFile = "com.heroicgameslauncher.hgl.desktop";
       startX = true;
       portals = true;
-      devices = controllers;
-      devicePatterns = [ "/dev/hidraw*" ];
+      deviceRules = controllers;
     };
     sandboxes.signal = {
       packages = [ pkgs.signal-desktop ];
@@ -171,8 +175,9 @@ in
 ```
 
 Steam and Heroic use private Xwayland for games; they do not receive the host's
-X11 socket. Controller access includes the selected USB and input devices, so
-trim those lists to suit your hardware. Signal's secrets policy allows it to
+X11 socket. The [controller rules](#selective-device-forwarding) allow physical
+gamepads with rumble. Steam Input features that create virtual devices may
+be unavailable. Signal's secrets policy allows it to
 use the host keyring. Remove it and disable `hostSessionBus` if that access is
 unwanted. These examples keep app data in each profile's own home. Moving an
 existing installation's data requires copying it or adding an explicit mount.
@@ -843,7 +848,8 @@ Only Wayland is forwarded from the host display. `startX = true` starts a privat
 [`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite) inside
 each instance; the host's X11 sockets are not exposed.
 GPU and audio access are enabled by default and can be disabled with `gpu` and
-`audio`. Other devices are selected with `devices` or `devicePatterns`.
+`audio`. Other devices are selected with `devices`, `devicePatterns` or
+[`deviceRules`](#selective-device-forwarding).
 The commented CUDA entries show device forwarding only. CUDA also needs
 NVIDIA user-space driver libraries compatible with the host driver, plus the
 CUDA libraries required by the application; see
@@ -887,6 +893,51 @@ directions. nook doesn't open ports in the host's firewall; see
 to. Use `network = false` to disable network access. See
 [architecture and configuration](docs/architecture.md) for the D-Bus policies,
 storage model, permissions, and troubleshooting commands.
+
+### Selective device forwarding
+
+Use `deviceRules` for trusted peripherals. For example, to give a development
+sandbox access to the vendor interface of a composite USB device while leaving
+its keyboard interface out of the sandbox:
+
+```nix
+programs.nook.sandboxes.dev.deviceRules = [
+  {
+    subsystem = "hidraw";
+    vendor = "6603";
+    product = "1007";
+    interface = "00";
+    access = "read-write";
+  }
+];
+```
+
+- `input` selects `/dev/input/event*` and `js*` nodes classified by host udev
+  as joysticks. Nook excludes keyboard and pointer classifications, relative
+  motion and key codes outside the controller button ranges. Some controllers
+  with extra media keys will therefore be skipped.
+- `hidraw` selects `/dev/hidraw*` nodes. Use the USB interface number to
+  distinguish interfaces on the same device.
+- `usb` selects whole devices under `/dev/bus/usb`. This grants access to
+  **all** interfaces, so the `interface` option is rejected.
+
+For `hidraw` and `usb`, specify both four-digit hexadecimal USB IDs or a
+nonempty set of exact `properties` matches. Inspect properties with
+`udevadm info --query=property --name=/dev/hidraw0`. All fields within one
+rule must match. Grants add up across rules and other device options, so
+remove broader device paths and patterns first.
+
+Access defaults to `"read"`. Use `"read-write"` for output such as rumble.
+The owner must already have the requested host permissions. Nook checks
+devices at startup and periodically for hotplug and permission changes.
+Restart running instances after changing rules. Removing a node does not
+close open descriptors, and device numbers can be reused between scans.
+
+These are real host devices. Writable event nodes can send supported events
+to host applications. Granting `/dev/uinput` separately allows creating
+virtual keyboards and mice on the host. Read access can still allow
+device-specific ioctls. A rule limits guest access to nodes, but does not
+authenticate hardware or prevent the host from using other interfaces.
 
 ## Security
 
