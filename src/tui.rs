@@ -35,6 +35,7 @@ struct DeletePrompt {
 
 pub(crate) mod completion;
 mod directory_prompt;
+pub(crate) mod exit_screen;
 use completion::{guest_completion, instance_control};
 use directory_prompt::{DirectoryPrompt, Outcome};
 
@@ -394,13 +395,17 @@ impl NamePrompt {
     }
 }
 
-pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
+/// Reopen on the previous instance if it still exists.
+pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<Choice>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("use nk list, or nk launch PROFILE [--ephemeral] [-- COMMAND ...]".into());
     }
     // Ratatui restores raw mode, cursor visibility and the alternate screen
     // after normal errors and panics, before a selected shell takes over.
-    ratatui::run(|terminal| {
+    // Each run wraps the current panic hook. Keep repeated visits with
+    // --stay from building up a chain of terminal restorations.
+    let hook = std::panic::take_hook();
+    let result = ratatui::run(|terminal| {
         let palette = ProfilePalette::detect();
         let profile_colors: Vec<_> = profiles
             .iter()
@@ -408,7 +413,15 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
             .collect();
         let mut monitor = UsageMonitor::default();
         let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
-        let mut selection = ListState::default().with_selected(Some(0));
+        // With no initial search, the rows follow catalog order.
+        let first = previous
+            .and_then(|last| {
+                entries.iter().position(|entry| {
+                    entry.profile == last.profile && entry.instance == last.instance
+                })
+            })
+            .unwrap_or(0);
+        let mut selection = ListState::default().with_selected(Some(first));
         let mut refreshed = Instant::now();
         let mut prompt: Option<NamePrompt> = None;
         let mut deletion: Option<DeletePrompt> = None;
@@ -806,7 +819,9 @@ pub fn select(profiles: &[Profile]) -> Result<Option<Choice>> {
                 refreshed = Instant::now();
             }
         }
-    })
+    });
+    std::panic::set_hook(hook);
+    result
 }
 
 #[cfg(test)]

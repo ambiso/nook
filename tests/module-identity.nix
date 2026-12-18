@@ -84,6 +84,15 @@ let
   forwardedEntryDirectory = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "NOOK_ENTRY_DIRECTORY" ];
   };
+  stayOn = evaluate {
+    home-manager.users.alice.programs.nook.stay = true;
+  };
+  # The launcher wrapper's build script: where NOOK_STAY is set, if anywhere.
+  launchers =
+    config:
+    (lib.findFirst (
+      p: p.name == "nook-launchers"
+    ) (throw "no nook-launchers") config.home-manager.users.alice.home.packages).buildCommand;
   completionOn = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.directoryCompletion = true;
   };
@@ -176,6 +185,9 @@ assert lib.any (
   a:
   !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: NOOK_ENTRY_DIRECTORY" a.message
 ) forwardedEntryDirectory.home-manager.users.alice.assertions;
+# The selector exits after an entry unless programs.nook.stay is set.
+assert !(lib.hasInfix "NOOK_STAY" (launchers automatic));
+assert lib.hasInfix "--set-default NOOK_STAY 1" (launchers stayOn);
 # Directory completion is off by default: no guest socket unit.
 assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory-completion);
 assert

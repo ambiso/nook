@@ -49,13 +49,15 @@ def screen(output, rows=24, columns=100):
     return "\n".join("".join(line) for line in grid)
 
 
-def select_instance(binary, profiles, environment, actions, output_log=None):
+def select_instance(
+    binary, profiles, environment, actions, output_log=None, arguments=()
+):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     output = bytearray()
     try:
         with subprocess.Popen(
-            [str(binary), "--profiles", str(profiles)],
+            [str(binary), "--profiles", str(profiles), *arguments],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -76,6 +78,15 @@ def select_instance(binary, profiles, environment, actions, output_log=None):
                             output.extend(os.read(master, 65536))
                     os.write(master, keys)
                 code = process.wait(timeout=10)
+                # Keep what was drawn after the last keys, too.
+                while select.select([master], [], [], 0)[0]:
+                    try:
+                        drained = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not drained:
+                        break
+                    output.extend(drained)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -183,6 +194,9 @@ def main():
                 ]
             ),
         }
+        # Test the default behavior and ANSI colors regardless of the host shell.
+        environment.pop("NOOK_STAY", None)
+        environment.pop("NO_COLOR", None)
         cases = [
             ([("Nook", b"n"), ("template:", b"project\r")], names[0], "n-project"),
             ([("Nook", b"j\r")], names[0], "n-saved"),
@@ -247,6 +261,80 @@ def main():
                     unit,
                 ), unit
             assert select_instance(binary, profiles, environment, [("Nook", b"q")]) == 0
+            # With --stay, the fake systemctl's failed start shows on the exit
+            # screen, after the terminal reset, in red. nk asks whether the
+            # alternate screen is on (DECRQM, then DA1). Answered off, as tmux
+            # does on the normal screen, nk doesn't leave it: tmux would restore
+            # the cursor the selector saved. Enter reopens the selector, where q
+            # quits; Ctrl+D quits from the exit screen. Both exit with status 0.
+            # NOOK_STAY gives way to --no-stay, which exits with the launch's
+            # status and no exit screen.
+            query = "\x1b[?1049$p\x1b[c"
+            # End the reply exactly at the query reader's byte limit. The last
+            # read must still be parsed, even with earlier input in the queue.
+            normal_screen = b"\x1b[?1049;2$y\x1b[?62;22c".rjust(256, b"x")
+            stay_output = bytearray()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [
+                        ("Nook", b"\r"),
+                        (query, normal_screen),
+                        ("back to Nook", b"\rq"),
+                    ],
+                    stay_output,
+                    ["--stay"],
+                )
+                == 0
+            )
+            stay_text = stay_output.decode(errors="replace")
+            left = stay_text.index("Could not enter ")
+            reset = "\x1b[0m\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b(B"
+            assert re.search(
+                re.escape(reset + query) + r"\r\n\x1b\[38;5;9mCould not enter ",
+                stay_text,
+            ), stay_text
+            hint = stay_text.index("Enter: back to Nook", left)
+            reopened = stay_text[hint + len("Enter: back to Nook") :]
+            assert "\x1b[?1049h" in reopened and "Nook" in reopened, reopened
+            # Answered with DA1 only, as zellij does, nk leaves the alternate
+            # screen with 1049, which zellij needs after a crashed program.
+            unknown_output = bytearray()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment | {"NOOK_STAY": "1"},
+                    [
+                        ("Nook", b"\r"),
+                        (query, b"\x1b[?62c"),
+                        ("back to Nook", b"\x04"),
+                    ],
+                    unknown_output,
+                )
+                == 0
+            )
+            unknown_text = unknown_output.decode(errors="replace")
+            assert re.search(
+                re.escape(reset + query + "\x1b[?1049l")
+                + r"\r\n\x1b\[38;5;9mCould not enter ",
+                unknown_text,
+            ), unknown_text
+            no_stay_output = bytearray()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment | {"NOOK_STAY": "1"},
+                    [("Nook", b"\r")],
+                    no_stay_output,
+                    ["--no-stay"],
+                )
+                == 1
+            )
+            assert "back to Nook" not in no_stay_output.decode(errors="replace")
             # A match should be underlined, and Backspace on an empty search
             # should make the next q quit instead of inserting it in the query.
             assert (
@@ -519,7 +607,7 @@ def main():
             for name in names:
                 shutil.rmtree(runtime / name, ignore_errors=True)
         print(
-            "CLI/TUI checks passed: --join, naming, tree search, stop, entry directories, deletion guards and cancellation"
+            "CLI/TUI checks passed: --join, naming, tree search, stop, --stay, entry directories, deletion guards and cancellation"
         )
 
 
