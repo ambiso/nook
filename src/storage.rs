@@ -6,7 +6,7 @@ use crate::config::{Profile, Result};
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{
-        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, mkdirat, open, openat2,
+        AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, mkdirat, open, openat, openat2,
         renameat, statat, unlinkat,
     },
 };
@@ -49,6 +49,12 @@ const MAX_LOOKUP_RETRIES: u32 = 1024;
 /// below the configured anchor. Call this with the sandbox owner's credentials
 /// when the resulting volume is owner-managed.
 pub fn ensure_directory_beneath(root_path: &Path, relative: &Path) -> Result<PathBuf> {
+    Ok(open_directory_beneath(root_path, relative)?.0)
+}
+
+/// Like `ensure_directory_beneath`, but also return the directory, opened
+/// through the same checked lookup.
+pub fn open_directory_beneath(root_path: &Path, relative: &Path) -> Result<(PathBuf, File)> {
     if relative.as_os_str().is_empty()
         || relative
             .components()
@@ -77,11 +83,89 @@ pub fn ensure_directory_beneath(root_path: &Path, relative: &Path) -> Result<Pat
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
         )?);
     }
-    Ok(canonical.join(relative))
+    Ok((canonical.join(relative), directory))
 }
+
+/// The Cache Directory Tagging Specification's tag: <https://bford.info/cachedir/>.
+pub const CACHE_DIRECTORY_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55
+# This file is a cache directory tag created by nook.
+# For information about cache directory tags, see:
+#    https://bford.info/cachedir/
+";
+
+/// Create `CACHEDIR.TAG` in a directory unless an entry of that name exists.
+/// An existing entry, even a symlink, is left alone and never followed.
+pub fn ensure_cache_tag(directory: &File) -> Result<()> {
+    let tag = match openat(
+        directory,
+        "CACHEDIR.TAG",
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    ) {
+        Ok(tag) => tag,
+        Err(rustix::io::Errno::EXIST) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = File::from(tag).write_all(CACHE_DIRECTORY_TAG.as_bytes()) {
+        // Without the signature the tag is useless, and its existence would
+        // stop the next launch from writing it.
+        let _ = unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty());
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Remove `CACHEDIR.TAG` from a directory if it is the tag nook writes: a
+/// regular file with exactly that content. A tag with other content, or a
+/// link of that name, is kept.
+pub fn remove_cache_tag(directory: &File, path: &Path) -> Result<()> {
+    match has_nook_cache_tag(directory) {
+        Ok(false) => return Ok(()),
+        Err(error) => {
+            // An unreadable entry might belong to another application.
+            eprintln!("nook-root: cannot inspect {}: {error}", path.display());
+            return Ok(());
+        }
+        Ok(true) => {}
+    }
+    match unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty()) {
+        // Another instance may have already cleared a shared volume's tag.
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(format!(
+            "cannot remove {}: {error}. Backups may still skip this volume",
+            path.display()
+        )
+        .into()),
+    }
+}
+
+fn has_nook_cache_tag(directory: &File) -> Result<bool> {
+    let tag = match openat(
+        directory,
+        "CACHEDIR.TAG",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(tag) => File::from(tag),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = fstat(&tag)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+        || metadata.st_size != CACHE_DIRECTORY_TAG.len() as i64
+    {
+        return Ok(false);
+    }
+    let mut content = Vec::with_capacity(CACHE_DIRECTORY_TAG.len() + 1);
+    tag.take(CACHE_DIRECTORY_TAG.len() as u64 + 1)
+        .read_to_end(&mut content)?;
+    Ok(content == CACHE_DIRECTORY_TAG.as_bytes())
+}
+
 use std::{
     ffi::CStr,
     fs::{self, File},
+    io::{Read, Write},
     os::unix::{fs::PermissionsExt, io::AsRawFd},
     path::{Path, PathBuf},
 };
@@ -297,7 +381,10 @@ fn make_directory_removable(directory: &OwnedFd, owner: u32, mode: u32) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, os::unix::fs::symlink};
+    use std::{
+        collections::BTreeMap,
+        os::unix::fs::{FileTypeExt, symlink},
+    };
 
     fn profile(state: &Path) -> Profile {
         Profile {
@@ -466,6 +553,86 @@ mod tests {
         assert!(ensure_directory_beneath(&anchor, Path::new("escape/new")).is_err());
         assert!(!outside.join("new").exists());
         assert!(ensure_directory_beneath(&anchor, Path::new("../outside/new")).is_err());
+    }
+
+    #[test]
+    fn cache_tags_are_created_once_and_never_follow_links() {
+        let temporary = tempfile::tempdir().unwrap();
+        let anchor = temporary.path().join("state");
+        let (path, directory) =
+            open_directory_beneath(&anchor, Path::new("shared/volumes/store")).unwrap();
+        ensure_cache_tag(&directory).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        let content = fs::read_to_string(&tag).unwrap();
+        assert_eq!(content, CACHE_DIRECTORY_TAG);
+        assert_eq!(
+            content.lines().next(),
+            Some("Signature: 8a477f597d28d172789f06886806bc55")
+        );
+
+        // An existing tag is kept as it is.
+        fs::write(&tag, "edited").unwrap();
+        ensure_cache_tag(&directory).unwrap();
+        assert_eq!(fs::read_to_string(&tag).unwrap(), "edited");
+
+        // A symlink planted in the volume is neither followed nor replaced,
+        // whether its target exists or not.
+        let outside = temporary.path().join("outside");
+        fs::write(&outside, "host file").unwrap();
+        for target in [outside.clone(), temporary.path().join("missing")] {
+            fs::remove_file(&tag).unwrap();
+            symlink(&target, &tag).unwrap();
+            ensure_cache_tag(&directory).unwrap();
+            assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
+            assert_eq!(fs::read_link(&tag).unwrap(), target);
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "host file");
+        assert!(!temporary.path().join("missing").exists());
+    }
+
+    #[test]
+    fn only_nooks_own_cache_tag_is_removed() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (path, directory) =
+            open_directory_beneath(&temporary.path().join("state"), Path::new("volume")).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        remove_cache_tag(&directory, &tag).unwrap();
+
+        ensure_cache_tag(&directory).unwrap();
+        remove_cache_tag(&directory, &tag).unwrap();
+        assert!(fs::symlink_metadata(&tag).is_err());
+
+        // A tag someone else wrote stays, even if it starts like nook's.
+        for content in [
+            "Signature: 8a477f597d28d172789f06886806bc55\n".to_owned(),
+            format!("{CACHE_DIRECTORY_TAG}# extra\n"),
+        ] {
+            fs::write(&tag, &content).unwrap();
+            remove_cache_tag(&directory, &tag).unwrap();
+            assert_eq!(fs::read_to_string(&tag).unwrap(), content);
+        }
+        fs::remove_file(&tag).unwrap();
+
+        // A link to a file with nook's tag is neither removed nor followed.
+        let outside = temporary.path().join("outside");
+        fs::write(&outside, CACHE_DIRECTORY_TAG).unwrap();
+        symlink(&outside, &tag).unwrap();
+        remove_cache_tag(&directory, &tag).unwrap();
+        assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), CACHE_DIRECTORY_TAG);
+        fs::remove_file(&tag).unwrap();
+
+        // A FIFO of that name is kept, and opening it doesn't block the launch.
+        nix::unistd::mkfifo(&tag, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let fifo = tag.clone();
+        std::thread::spawn(move || sender.send(remove_cache_tag(&directory, &fifo).is_ok()));
+        assert_eq!(
+            receiver.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true),
+            "remove_cache_tag blocked on a FIFO"
+        );
+        assert!(fs::symlink_metadata(&tag).unwrap().file_type().is_fifo());
     }
 
     #[test]

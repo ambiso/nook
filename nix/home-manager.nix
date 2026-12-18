@@ -142,6 +142,18 @@ let
         type = types.bool;
         default = false;
       };
+      cache = lib.mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          The volume holds only data that can be rebuilt (a Nix store, a
+          package cache). At launch, Nook adds CACHEDIR.TAG to mark it for
+          backup tools configured to skip caches. When disabled, Nook removes
+          its matching tag at the next launch and refuses to start if removal
+          fails. Other tags stay in place. Only profile and instance volumes
+          accept this option.
+        '';
+      };
     };
   };
   profileType = types.submoduleWith {
@@ -214,7 +226,9 @@ let
           scope = mount.source.scope;
           suppliedPath = mount.source.path;
           source =
-            if scope == "host" then
+            if mount.cache && (scope == "host" || scope == "hostHome") then
+              throw "programs.nook.sandboxes.${name}.mounts.${volumeName}: cache applies only to profile and instance volumes; nook does not own ${scope} sources"
+            else if scope == "host" then
               if suppliedPath != null && lib.hasPrefix "/" suppliedPath then
                 suppliedPath
               else
@@ -248,7 +262,7 @@ let
               instance = "instance";
             }
             .${scope};
-          inherit (mount) readOnly;
+          inherit (mount) readOnly cache;
         }
       ) cfg.mounts;
       # A configured host UID can be folded into the guest closure. If NixOS
@@ -822,7 +836,10 @@ let
       mountFile = pkgs.writeText "sandbox-mounts-${name}" (
         "nook-mounts-v2\n"
         + lib.concatMapStrings (
-          m: "${if m.readOnly then "ro" else "rw"}\t${m.sourceScope}\t${m.source}\t${m.target}\n"
+          m:
+          "${if m.readOnly then "ro" else "rw"}\t${m.sourceScope}\t${m.source}\t${m.target}${
+            lib.optionalString (m.cache or false) "\tcache"
+          }\n"
         ) mounts
         + lib.concatMapStrings (path: "device\t${path}\t${path}\n") (
           lib.unique (lib.optionals cfg.gpu [ "/dev/dri" ] ++ cfg.devices)
