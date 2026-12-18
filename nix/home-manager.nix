@@ -592,13 +592,9 @@ let
       resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
         set -u
         directory=$1
-        shift
         if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
           echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
           exit 1
-        fi
-        if (($# > 0)); then
-          exec -- "$@"
         fi
         exec ${shellEntry}
       '';
@@ -1078,11 +1074,10 @@ let
           default = false;
           description = ''
             Let terminals that implement the program resume protocol
-            (OSC 7577) bring this sandbox's sessions back after they restart:
-            `nk` reports `nk resume -v1 …` for each interactive shell, and
-            `nk resume` re-enters it. Commands are never reported, since a
-            terminal would run them again. Off, `nk resume` refuses the
-            sandbox and nothing is reported.
+            (OSC 7577) restore interactive shells after a restart. Both the
+            current and running profiles must enable resume for `nk` to
+            register a shell. `nk resume` accepts no commands. When disabled,
+            this sandbox refuses restore requests and sends no new reports.
           '';
         };
         exportDesktopEntries = lib.mkOption {

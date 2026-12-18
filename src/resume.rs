@@ -16,9 +16,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// The versions this `nk` reads, newest last.
-pub const VERSIONS: &[u32] = &[1];
-
 /// The shortest report every terminal must accept, in bytes, sequence
 /// included. A longer command is cleared rather than left half-registered.
 const REPORT_LIMIT: usize = 2048;
@@ -26,77 +23,68 @@ const REPORT_LIMIT: usize = 2048;
 /// The most `argv` elements every terminal must accept.
 const ARGUMENT_LIMIT: usize = 64;
 
-/// The v1 argument format. Once released, changing the accepted arguments
-/// or their meaning requires a new version.
-#[derive(Parser, Clone, Debug, PartialEq, Eq)]
-#[command(name = "nk resume -v1", disable_version_flag = true)]
-pub struct V1 {
-    /// The profile, as in the catalog
-    pub profile: String,
-    /// main, n-NAME or e-ID
-    #[arg(value_parser = crate::parse_instance)]
-    pub instance: String,
-    /// The absolute guest directory to start in; it must exist
-    #[arg(long, value_name = "DIR", value_parser = parse_directory)]
-    pub cwd: Option<String>,
-    /// Try this guest directory for a shell, falling back to home as on entry
-    #[arg(long, value_name = "DIR", value_parser = parse_directory)]
-    #[arg(conflicts_with_all = ["cwd", "command"])]
-    pub prefer_cwd: Option<String>,
-    /// The program to run and its arguments; without them, the shell
-    #[arg(last = true, value_name = "ARGV")]
-    pub command: Vec<String>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Directory {
+    Home,
+    Strict(String),
+    Preferred(String),
 }
 
-impl V1 {
-    pub fn parse(arguments: &[String]) -> std::result::Result<Self, clap::Error> {
-        let request = Self::try_parse_from(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub profile: String,
+    pub instance: String,
+    pub directory: Directory,
+}
+
+impl Session {
+    /// Keep the v1 grammar separate from the shell session it describes.
+    pub fn parse_v1(arguments: &[String]) -> Result<Self, clap::Error> {
+        #[derive(Parser)]
+        #[command(name = "nk resume -v1", disable_version_flag = true)]
+        struct V1 {
+            profile: String,
+            #[arg(value_parser = crate::parse_instance)]
+            instance: String,
+            #[arg(long, value_name = "DIR", value_parser = parse_directory)]
+            cwd: Option<String>,
+            #[arg(long, value_name = "DIR", value_parser = parse_directory)]
+            #[arg(conflicts_with = "cwd")]
+            prefer_cwd: Option<String>,
+        }
+        let args = V1::try_parse_from(
             std::iter::once("nk resume -v1").chain(arguments.iter().map(String::as_str)),
         )?;
-        if let Some(program) = request.command.first()
-            && !valid_program(program)
-        {
-            return Err(clap::Error::raw(
-                clap::error::ErrorKind::ValueValidation,
-                format!(
-                    "the program must be a command name or an absolute path, not {program:?}\n"
-                ),
-            ));
-        }
-        Ok(request)
+        let directory = match (args.cwd, args.prefer_cwd) {
+            (Some(path), _) => Directory::Strict(path),
+            (_, Some(path)) => Directory::Preferred(path),
+            _ => Directory::Home,
+        };
+        Ok(Self {
+            profile: args.profile,
+            instance: args.instance,
+            directory,
+        })
     }
 
-    /// The arguments after `-v1` that bring this session back.
-    pub fn arguments(&self) -> Vec<String> {
+    /// The arguments after `-v1` that bring this shell back.
+    fn arguments(&self) -> Vec<String> {
         let mut arguments = vec![self.profile.clone(), self.instance.clone()];
-        if let Some(directory) = &self.cwd {
-            arguments.extend(["--cwd".to_owned(), directory.clone()]);
-        }
-        if let Some(directory) = &self.prefer_cwd {
-            arguments.extend(["--prefer-cwd".to_owned(), directory.clone()]);
-        }
-        if !self.command.is_empty() {
-            arguments.push("--".to_owned());
-            arguments.extend(self.command.iter().cloned());
+        match &self.directory {
+            Directory::Home => {}
+            Directory::Strict(path) => arguments.extend(["--cwd".to_owned(), path.clone()]),
+            Directory::Preferred(path) => {
+                arguments.extend(["--prefer-cwd".to_owned(), path.clone()])
+            }
         }
         arguments
     }
 }
 
 fn parse_directory(value: &str) -> std::result::Result<String, String> {
-    match nook::entry_directory::valid_guest_path(std::path::Path::new(value)) {
-        Some(text) if text == value => Ok(value.to_owned()),
-        _ => Err("use an absolute guest path without `..` or control characters".into()),
-    }
-}
-
-/// The protocol's rule for the program: a command name looked up on PATH, or
-/// an absolute path. Nothing relative to a directory, and never an option.
-pub fn valid_program(program: &str) -> bool {
-    !program.is_empty()
-        && !program.starts_with('-')
-        && (program.starts_with('/') || !program.contains('/'))
-        && !program.chars().any(char::is_control)
+    nook::entry_directory::valid_guest_path(std::path::Path::new(value))
+        .map(str::to_owned)
+        .ok_or_else(|| "use an absolute guest path without `..` or control characters".into())
 }
 
 /// Registration and restore both require an interactive terminal.
@@ -104,32 +92,35 @@ pub fn interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
-/// Reports for an interactive `nk` process with a terminal-issued token.
-pub struct Reporter {
+/// Keep the token on the host. A terminal closing can kill nk before it
+/// returns from entry, so withdrawal must be explicit.
+pub struct Registration {
     token: String,
+    instance: String,
 }
 
-impl Reporter {
-    pub fn new(token: Option<String>) -> Option<Self> {
-        let token = token.filter(|token| valid_token(token))?;
-        interactive().then_some(Self { token })
+pub fn register(session: Session) -> Option<Registration> {
+    if !interactive() {
+        return None;
     }
+    let token = std::env::var("OSC7577_TOKEN")
+        .ok()
+        .filter(|t| valid_token(t))?;
+    let mut argv = vec!["nk".to_owned(), "resume".to_owned(), "-v1".to_owned()];
+    argv.extend(session.arguments());
+    send(&bounded_report(std::process::id(), now(), &argv, &token));
+    Some(Registration {
+        token,
+        instance: session.instance,
+    })
+}
 
-    /// Register `nk resume -v1 <arguments>` for this process.
-    pub fn report(&self, session: &V1) {
-        let mut argv = vec!["nk".to_owned(), "resume".to_owned(), "-v1".to_owned()];
-        argv.extend(session.arguments());
-        send(&bounded_report(
-            std::process::id(),
-            now(),
-            &argv,
-            &self.token,
-        ));
-    }
-
-    /// The user ended the session: the terminal forgets it.
-    pub fn clear(&self) {
-        send(&report(std::process::id(), now(), None, &self.token));
+impl Registration {
+    pub fn finish(self, exit: &io::Result<ExitStatus>, running: bool) {
+        let ended = exit.as_ref().map_or(true, ended_by_user);
+        if forget(&self.instance, ended, running) {
+            send(&report(std::process::id(), now(), None, &self.token));
+        }
     }
 }
 
@@ -138,7 +129,7 @@ impl Reporter {
 /// of the terminal: such a signal ends the session, directly or as the entry
 /// helper's 128 plus its number, and the session should come back. A stopped
 /// instance ends it with 0; the caller checks that the instance still runs.
-pub fn ended_by_user(status: &ExitStatus) -> bool {
+fn ended_by_user(status: &ExitStatus) -> bool {
     let killed = [SIGHUP, SIGTERM, SIGKILL];
     let signal = status
         .signal()
@@ -150,8 +141,8 @@ pub fn ended_by_user(status: &ExitStatus) -> bool {
 /// instance runs, only when the user ended it. A stopped main or named
 /// instance starts again on `nk resume`, so its session stays; a stopped
 /// ephemeral instance is gone, and `nk resume` would refuse it.
-pub fn forget(instance: &str, ended_by_user: bool, running: impl FnOnce() -> bool) -> bool {
-    if running() {
+fn forget(instance: &str, ended_by_user: bool, running: bool) -> bool {
+    if running {
         ended_by_user
     } else {
         instance.starts_with("e-")
@@ -181,7 +172,7 @@ fn valid_token(token: &str) -> bool {
 }
 
 /// `ESC ] 7577 ; pid=…:time=…:argv=…|clear=1:mac=… ESC \`
-pub fn report(pid: u32, time: u64, argv: Option<&[String]>, token: &str) -> String {
+fn report(pid: u32, time: u64, argv: Option<&[String]>, token: &str) -> String {
     let mut body = format!("pid={pid}:time={time}");
     match argv {
         Some(argv) => {
@@ -298,32 +289,22 @@ mod tests {
 
     #[test]
     fn v1_reads_back_what_it_reports() {
-        let request = V1::parse(&arguments(&[
-            "dev",
-            "n-work",
-            "--cwd",
-            "/home/me/src",
-            "--",
-            "vim",
-            "-S",
-            "--cwd",
-        ]))
-        .unwrap();
-        assert_eq!(
-            request,
-            V1 {
-                profile: "dev".into(),
-                instance: "n-work".into(),
-                cwd: Some("/home/me/src".into()),
-                prefer_cwd: None,
-                command: arguments(&["vim", "-S", "--cwd"]),
-            }
-        );
-        assert_eq!(V1::parse(&request.arguments()).unwrap(), request);
-        let preferred = arguments(&["dev", "main", "--prefer-cwd", "/my project"]);
-        assert_eq!(V1::parse(&preferred).unwrap().arguments(), preferred);
-        let shell = V1::parse(&arguments(&["dev", "main"])).unwrap();
-        assert_eq!(shell.arguments(), arguments(&["dev", "main"]));
+        for (args, directory) in [
+            (vec!["dev", "main"], Directory::Home),
+            (
+                vec!["dev", "n-work", "--cwd", "/src"],
+                Directory::Strict("/src".into()),
+            ),
+            (
+                vec!["dev", "main", "--prefer-cwd", "/my project"],
+                Directory::Preferred("/my project".into()),
+            ),
+        ] {
+            let args = arguments(&args);
+            let session = Session::parse_v1(&args).unwrap();
+            assert_eq!(session.directory, directory);
+            assert_eq!(session.arguments(), args);
+        }
     }
 
     #[test]
@@ -341,13 +322,14 @@ mod tests {
             &["dev", "--name", "work"],
             &["dev", "--instance", "main"],
             &["dev", "main", "--no-cwd"],
-            &["dev", "main", "--", "./run"],
-            &["dev", "main", "--", "bin/run"],
-            &["dev", "main", "--", "-c"],
-            &["dev", "main", "--", ""],
+            &["dev", "main", "--", "vim"],
+            &["dev", "main", "--cwd", "/etc", "--", "bash", "-c", "pwd"],
             &["dev", "main", "extra"],
         ] {
-            assert!(V1::parse(&arguments(refused)).is_err(), "{refused:?}");
+            assert!(
+                Session::parse_v1(&arguments(refused)).is_err(),
+                "{refused:?}"
+            );
         }
     }
 
@@ -371,13 +353,13 @@ mod tests {
     #[test]
     fn only_sessions_that_cannot_come_back_are_forgotten() {
         for instance in ["main", "n-work", "e-0123456789abcdef"] {
-            assert!(forget(instance, true, || true), "{instance}");
-            assert!(!forget(instance, false, || true), "{instance}");
+            assert!(forget(instance, true, true), "{instance}");
+            assert!(!forget(instance, false, true), "{instance}");
         }
         for ended_by_user in [true, false] {
-            assert!(!forget("main", ended_by_user, || false));
-            assert!(!forget("n-work", ended_by_user, || false));
-            assert!(forget("e-0123456789abcdef", ended_by_user, || false));
+            assert!(!forget("main", ended_by_user, false));
+            assert!(!forget("n-work", ended_by_user, false));
+            assert!(forget("e-0123456789abcdef", ended_by_user, false));
         }
     }
 
@@ -388,7 +370,5 @@ mod tests {
         assert!(!valid_token("abcdefghijklmnopqrstu"));
         assert!(!valid_token(&"a".repeat(65)));
         assert!(!valid_token("abcdefghijklmnopqrstu="));
-        assert!(Reporter::new(Some("short".into())).is_none());
-        assert!(Reporter::new(None).is_none());
     }
 }

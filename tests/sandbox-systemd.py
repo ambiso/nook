@@ -1297,15 +1297,17 @@ for desktop_id, query in [
             reports.append(fields)
         return reports
 
-    def in_terminal(keys, command, status_log):
-        return machine.execute(
-            f"({keys}) | "
-            + as_owner(
-                "TERM=xterm-256color timeout 120 script --quiet --flush --return --command "
-                + shlex.quote(f"stty rows 24 cols 100; {command}")
-                + f" {status_log}"
-            )
-        )[0]
+    def terminal_command(command, log, *, token=None):
+        env = f"OSC7577_TOKEN={shlex.quote(token)} " if token else ""
+        return (
+            f"{env}TERM=xterm-256color timeout 120 script --quiet --flush --return --command "
+            + shlex.quote(f"stty rows 24 cols 100; {command}")
+            + f" {shlex.quote(log)}"
+        )
+
+    def in_terminal(keys, command, log, *, token=None):
+        run = as_owner(terminal_command(command, log, token=token))
+        return machine.execute(f"({keys}) | {run}")[0]
 
     def wait_in_log(status_log, text):
         return (
@@ -1508,155 +1510,86 @@ for desktop_id, query in [
             reports.append(fields)
         return reports
 
-    def resume_terminal(keys, command, resume_log):
-        return machine.execute(
-            f"({keys}) | "
-            + as_owner(
-                f"OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
-                "script --quiet --flush --return --command "
-                + shlex.quote(f"stty rows 24 cols 100; {command}")
-                + f" {resume_log}"
-            )
-        )[0]
+    def resume_terminal(command, log, keys=":"):
+        return in_terminal(keys, command, log, token=resume_token)
 
-    # A command is never reported: the terminal would run it again.
+    # Commands and redirected input must not register an interactive shell.
     resume_log = "/tmp/resume-command.log"
-    assert (
-        resume_terminal(
-            "sleep 10",
-            "nk launch resumable --cwd /etc -- bash -c 'pwd; echo resumed-$((6*7))'",
-            resume_log,
-        )
-        == 0
-    )
+    command = "nk launch resumable --cwd /etc -- bash -c 'pwd; echo resumed-$((6*7))'"
+    assert resume_terminal(command, resume_log) == 0
     machine.succeed(f"grep -q resumed-42 {resume_log}")
     assert resume_reports(resume_log) == []
 
-    # Terminal output alone does not make redirected input interactive.
     resume_log = "/tmp/resume-stdin.log"
-    assert resume_terminal("sleep 2", "nk launch resumable < /dev/null", resume_log) == 0
+    assert resume_terminal("nk launch resumable < /dev/null", resume_log) == 0
     assert resume_reports(resume_log) == []
 
-    # A configured directory keeps the normal entry fallback on restore.
-    shell_keys = (
-        "sleep 3; printf 'echo dir-$PWD-$((6*7))\\r'; sleep 3; printf 'exit\\r'; sleep 2"
-    )
-    resume_log = "/tmp/resume-cwd.log"
-    assert resume_terminal(shell_keys, "nk launch resumable --cwd /etc", resume_log) == 0
-    machine.succeed(f"grep -q dir-/etc-42 {resume_log}")
-    reports = resume_reports(resume_log)
+    # Replay the actual report and check both the guest directory and the
+    # next report. Configured directories can fall back to home on either run.
     resume_base = ["nk", "resume", "-v1", "resumable", "main"]
-    reported = resume_base + ["--prefer-cwd", "/etc"]
-    assert [r.get("argv", r.get("clear")) for r in reports] == [reported, "1"], reports
-    assert all(r["pid"] == reports[0]["pid"] for r in reports), reports
+    for case, command, directory, options in [
+        ("home", "nk launch resumable", "/home/alice", []),
+        ("cwd", "nk launch resumable --cwd /etc", "/etc", ["--prefer-cwd", "/etc"]),
+        (
+            "fallback",
+            "nk launch resumable --cwd /nonexistent",
+            "/home/alice",
+            ["--prefer-cwd", "/nonexistent"],
+        ),
+        ("strict", "nk resume -v1 resumable main --cwd /etc", "/etc", ["--cwd", "/etc"]),
+    ]:
+        for phase in ["launch", "restore"]:
+            resume_log = f"/tmp/resume-{case}-{phase}.log"
+            marker = f"dir-{directory}-42"
+            keys = (
+                wait_in_log(resume_log, "]7577;")
+                + "; printf 'echo dir-$PWD-$((6*7))\\r'; "
+                + wait_in_log(resume_log, marker)
+                + "; printf 'exit\\r'"
+            )
+            assert resume_terminal(command, resume_log, keys) == 0, (case, phase)
+            machine.succeed(f"grep -qF {marker} {resume_log}")
+            registered, cleared = resume_reports(resume_log)
+            assert registered["argv"] == resume_base + options, registered
+            assert cleared["clear"] == "1" and cleared["pid"] == registered["pid"]
+            command = shlex.join(registered["argv"])
 
-    # Running what was reported brings the same session back, and reports it
-    # again for the resumed process.
-    resume_log = "/tmp/resume-again.log"
-    assert resume_terminal(shell_keys, shlex.join(reported), resume_log) == 0
-    machine.succeed(f"grep -q dir-/etc-42 {resume_log}")
-    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
-        reported,
-        "1",
-    ]
-
-    # If the directory was missing on the first launch, replaying the
-    # reported arguments must still open a shell in the guest home.
-    command = "nk launch resumable --cwd /nonexistent"
-    for phase in ["launch", "restore"]:
-        resume_log = f"/tmp/resume-fallback-{phase}.log"
-        assert resume_terminal(shell_keys, command, resume_log) == 0
-        machine.succeed(f"grep -q dir-/home/alice-42 {resume_log}")
-        reports = resume_reports(resume_log)
-        assert reports[0]["argv"] == resume_base + ["--prefer-cwd", "/nonexistent"]
-        assert reports[1]["clear"] == "1"
-        command = shlex.join(reports[0]["argv"])
-
-    # nk resume still runs a command after --, and reports nothing for it.
-    resume_log = "/tmp/resume-argv.log"
-    assert (
-        resume_terminal(
-            "sleep 10",
-            shlex.join(
-                resume_base + ["--cwd", "/etc", "--", "bash", "-c", "echo argv-$PWD-$((6*7))"]
-            ),
-            resume_log,
+    # Wait until the guest actually responds before stopping it. Registration
+    # alone happens before the entry helper has opened the shell.
+    def stop_session(case, launch_args, stop_args):
+        log = f"/tmp/resume-{case}.log"
+        done = f"/tmp/resume-{case}.done"
+        run = terminal_command(f"nk launch resumable {launch_args}", log, token=resume_token)
+        keys = (
+            wait_in_log(log, "]7577;")
+            + "; printf 'echo ready-$((6*7))\\r'; "
+            + f"while ! test -e {done}; do sleep 0.1; done"
         )
-        == 0
-    )
-    machine.succeed(f"grep -q argv-/etc-42 {resume_log}")
-    assert resume_reports(resume_log) == []
-
-    # An interactive shell in the home: no --cwd and no command.
-    resume_log = "/tmp/resume-shell.log"
-    assert (
-        resume_terminal(
-            "sleep 3; printf 'echo shell-$((6*7))\\r'; sleep 3; printf 'exit\\r'; sleep 2",
-            "nk launch resumable",
-            resume_log,
+        machine.succeed(
+            f"( ({keys}) | "
+            + as_owner(f"{run} || true; touch {done}")
+            + ") >/dev/null 2>&1 &"
         )
-        == 0
-    )
-    machine.succeed(f"grep -q shell-42 {resume_log}")
-    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
-        ["nk", "resume", "-v1", "resumable", "main"],
-        "1",
-    ]
+        machine.wait_until_succeeds(f"grep -aqF ready-42 {log}")
+        cli(f"stop resumable {stop_args}")
+        machine.wait_until_succeeds(f"test -e {done}")
+        return resume_reports(log)
 
-    # Stopping the instance ends the shell, not the user: the record stays for
-    # the next terminal start, so no clear.
-    resume_log = "/tmp/resume-stopped.log"
-    machine.succeed(
-        "(sleep 60 | "
-        + as_owner(
-            f"status=0; OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
-            "script --quiet --flush --return --command "
-            + shlex.quote("stty rows 24 cols 100; nk launch resumable")
-            + f" {resume_log} || status=$?; echo $status > /tmp/resume-stopped.status"
-        )
-        + ") >/dev/null 2>&1 &"
-    )
-    machine.wait_until_succeeds(f"grep -aqF ']7577;' {resume_log}")
-    time.sleep(3)
-    cli("stop resumable")
-    machine.wait_until_succeeds("test -e /tmp/resume-stopped.status")
-    stopped = machine.succeed("cat /tmp/resume-stopped.status").strip()
-    assert [r.get("argv", r.get("clear")) for r in resume_reports(resume_log)] == [
-        ["nk", "resume", "-v1", "resumable", "main"],
-    ], (stopped, resume_reports(resume_log))
-
-    # A stopped ephemeral instance is gone, so its session is withdrawn.
-    resume_log = "/tmp/resume-ephemeral.log"
-    machine.succeed(
-        "(sleep 60 | "
-        + as_owner(
-            f"OSC7577_TOKEN={resume_token} TERM=xterm-256color timeout 120 "
-            "script --quiet --flush --return --command "
-            + shlex.quote("stty rows 24 cols 100; nk launch resumable --ephemeral")
-            + f" {resume_log}; touch /tmp/resume-ephemeral.done"
-        )
-        + ") >/dev/null 2>&1 &"
-    )
-    machine.wait_until_succeeds(f"grep -aqF ']7577;' {resume_log}")
-    time.sleep(3)
-    cli("stop resumable --all")
-    machine.wait_until_succeeds("test -e /tmp/resume-ephemeral.done")
-    reports = resume_reports(resume_log)
-    assert len(reports) == 2 and reports[1].get("clear") == "1", reports
-    assert reports[0]["argv"][:4] == ["nk", "resume", "-v1", "resumable"], reports
-    assert reports[0]["argv"][4].startswith("e-") and len(reports[0]["argv"]) == 5, reports
+    # Stopped main instances can come back. Stopped ephemeral ones cannot.
+    [registered] = stop_session("stopped", "", "")
+    assert registered["argv"] == resume_base, registered
+    registered, cleared = stop_session("ephemeral", "--ephemeral", "--all")
+    assert cleared["clear"] == "1" and cleared["pid"] == registered["pid"]
+    assert registered["argv"][:4] == resume_base[:4], registered
+    assert len(registered["argv"]) == 5 and registered["argv"][4].startswith("e-")
 
     def resume_fails(command, message):
-        status, output = machine.execute(
-            "sleep 5 | "
-            + as_owner(
-                f"OSC7577_TOKEN={resume_token} script --quiet --return --command "
-                + shlex.quote(command + " 2>&1")
-                + " /dev/null"
-            )
-        )
-        assert status != 0 and message in output, (command, status, output)
+        log = "/tmp/resume-failed.log"
+        assert resume_terminal(command, log) != 0, command
+        machine.succeed(f"grep -aqF -- {shlex.quote(message)} {log}")
 
+    # Resume v1 only accepts shells, including when a directory is specified.
+    resume_fails("nk resume -v1 resumable main --cwd /etc -- vim", "unexpected argument")
     # A saved directory that is gone fails instead of starting elsewhere.
     resume_fails(
         "nk resume -v1 resumable main --cwd /nonexistent",
@@ -1682,20 +1615,16 @@ for desktop_id, query in [
         "nk resume -v1 resumable n-deleted",
         "named instance n-deleted no longer exists",
     )
-    # A sandbox without resume reports nothing, even with a token.
+    # Exercise an actual shell in a profile without resume.
     resume_log = "/tmp/resume-off.log"
-    assert resume_terminal("sleep 10", "nk launch check -- true", resume_log) == 0
+    keys = wait_in_log(resume_log, "state=clear:id=nook/check/main") + "; printf 'exit\\r'"
+    assert resume_terminal("nk launch check", resume_log, keys) == 0
     assert resume_reports(resume_log) == []
+
     # The token never reaches the guest.
     resume_log = "/tmp/resume-token.log"
-    assert (
-        resume_terminal(
-            "sleep 10",
-            "nk launch resumable -- bash -c 'echo token=${OSC7577_TOKEN-unset}'",
-            resume_log,
-        )
-        == 0
-    )
+    command = "nk launch resumable -- bash -c 'echo token=${OSC7577_TOKEN-unset}'"
+    assert resume_terminal(command, resume_log) == 0
     machine.succeed(f"grep -q token=unset {resume_log}")
     cli("stop resumable")
 

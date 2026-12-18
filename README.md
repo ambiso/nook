@@ -819,12 +819,11 @@ them again after a restart, and one interrupted by closing the terminal may
 not be safe to run twice. Shells started with arguments and desktop launchers
 are not reported either.
 
-`nk resume` is the command terminals save, so its arguments are versioned and
-a version never changes:
+`nk resume` restores interactive shells only. Terminals save this command,
+so each released version keeps its argument format.
 
 ```sh
-nk resume -v1 PROFILE INSTANCE [--cwd DIR] [-- ARGV...]
-nk resume -v1 PROFILE INSTANCE --prefer-cwd DIR
+nk resume -v1 PROFILE INSTANCE [--cwd DIR | --prefer-cwd DIR]
 ```
 
 - `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
@@ -838,12 +837,8 @@ nk resume -v1 PROFILE INSTANCE --prefer-cwd DIR
   tries the same absolute path and falls back to home with a warning.
 - Without either option, the session starts in the guest home. Changes to
   the saved entry directory and the host working directory do not apply.
-- `ARGV` runs as the program and its arguments, each one argument, as with
-  `nk launch -- …`; its first word is a command name or an absolute path.
-  Without it, the shell starts. `nk` never reports a command itself, and a
-  session resumed with `ARGV` is not reported again.
-- It needs a terminal, and refuses sandboxes without `resume` and versions it
-  does not know.
+- Use `nk launch PROFILE -- COMMAND …` to run a command explicitly.
+  `nk resume` rejects commands and unknown versions.
 
 The token stays with `nk` on the host. Whoever holds it can register commands
 that the terminal later runs as you, so Nook never passes it into a sandbox:
