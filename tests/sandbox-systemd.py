@@ -1227,7 +1227,9 @@ for desktop_id, query in [
 
     # ignorespace keeps ` true` out of the history: its report must not carry
     # the line before it, `false`, as its command line.
-    bashrc = "printf '%s\\n' 'export NOOK_RC=ran' HISTCONTROL=ignorespace > ~/.bashrc"
+    # The user's EXIT trap must see the shell's status after the clear report.
+    trap = shlex.quote("trap 'echo previous=$?' EXIT")
+    bashrc = f"printf '%s\\n' 'export NOOK_RC=ran' HISTCONTROL=ignorespace {trap} > ~/.bashrc"
     cli("launch status -- bash -c " + shlex.quote(bashrc))
     cli("stop status")
     status_log = "/tmp/status-shell.log"
@@ -1236,12 +1238,13 @@ for desktop_id, query in [
             "sleep 1; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
             "printf 'echo rc=$NOOK_RC\\r'; "
             + wait_in_log(status_log, "rc=ran")
-            + "; printf 'exit\\r'; sleep 2",
+            + "; printf 'exit 37\\r'; sleep 2",
             "nk launch status",
             status_log,
         )
-        == 0
+        == 37
     )
+    machine.succeed(f"grep -q previous=37 {status_log}")
     reports = status_reports(status_log)
     assert [r for r in reports if r["id"] == "nook/status/main"] == [
         {
