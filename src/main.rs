@@ -722,7 +722,8 @@ pub(crate) fn connect_completion(
         wanted,
     )
     .map_err(failed)?;
-    completion_session::SocketSession::start(stream).map_err(failed)
+    completion_session::SocketSession::start(stream, nook::landlock::Mode::of(profile))
+        .map_err(failed)
 }
 
 #[derive(Clone)]

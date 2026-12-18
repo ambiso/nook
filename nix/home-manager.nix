@@ -807,6 +807,10 @@ let
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
           }
+          // lib.optionalAttrs (outer.landlock == "required") {
+            # Only then: the default keeps every manifest unchanged.
+            landlock = "required";
+          }
           // lib.optionalAttrs outer.hostIntegration.enable {
             # These values are only used by the standalone host install preview.
             # Keep NixOS's established guest manifest unchanged.
@@ -1389,6 +1393,31 @@ in
     hostIntegration.enable = lib.mkEnableOption ''
       authenticated installation of Nook host units from standalone Home Manager
     '';
+    landlock = lib.mkOption {
+      type = types.enum [
+        "best-effort"
+        "required"
+      ];
+      default = "best-effort";
+      description = ''
+        Whether the host helpers that handle guest data must run under
+        Landlock. These are the desktop entry sync, instance deletion, the
+        entry terminal forwarder and the selector's directory completion
+        reader. Each gives up all other file, network and IPC access before
+        it touches guest data, as far as the running kernel's Landlock ABI
+        allows: TCP needs ABI 4 (Linux 6.7), abstract UNIX sockets ABI 6
+        (Linux 6.12), pathname UNIX sockets ABI 9 (Linux 7.1) and UDP ABI 10
+        (Linux 7.2).
+
+        With `"best-effort"`, a helper runs without the restriction when the
+        kernel lacks Landlock or has it disabled, and says so on standard
+        error. With `"required"`, it fails instead. `"required"` does not
+        require a newer ABI: on an older kernel, the helper runs with the
+        denials that kernel knows. Check that
+        {file}`/sys/kernel/security/lsm` lists `landlock` before choosing
+        `"required"`.
+      '';
+    };
     sandboxes = lib.mkOption {
       type = types.attrsOf profileType;
       default = { };

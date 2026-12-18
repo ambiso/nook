@@ -898,6 +898,13 @@ control protocols. Direct audio sockets rely on the host PipeWire/PulseAudio
 policy. Configuration and environment values are stored in the world-readable
 Nix store and must not contain secrets.
 
+Host helpers that read guest data, such as the desktop entry sync and
+instance deletion, restrict themselves with Landlock before they touch it.
+Set `programs.nook.landlock = "required"` to make them fail on kernels
+without Landlock instead of running unrestricted. What they deny depends on
+the running kernel's Landlock ABI, also with `"required"`; see
+[architecture](docs/architecture.md#landlock-for-host-helpers).
+
 Instances share the host kernel, and Nook does not currently install CPU,
 memory, I/O or process ceilings for them. Treat hostile workloads as capable of
 kernel attack and host resource exhaustion. Review the configuration before

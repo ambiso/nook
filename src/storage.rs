@@ -161,6 +161,17 @@ impl SavedInstance {
         self.remove_with_privileges(false)
     }
 
+    /// Landlock rules for removing this instance: listing and removing
+    /// entries beneath its parent, which also holds the profile's other
+    /// saved instances, and nothing else.
+    pub fn removal_rules(&self) -> Result<crate::landlock::Rules> {
+        Ok(crate::landlock::Rules {
+            remove: vec![self.parent.try_clone()?],
+            scope_signals: true,
+            ..Default::default()
+        })
+    }
+
     pub fn remove_privileged(&self, owner: u32) -> Result<()> {
         if !nix::unistd::geteuid().is_root() {
             return Err("privileged instance deletion requires root".into());
@@ -335,6 +346,41 @@ mod tests {
             "outside data"
         );
         assert!(temporary.path().join("instances/n-other/home").exists());
+    }
+
+    #[test]
+    fn deletion_works_within_its_landlock_rules() {
+        let temporary = tempfile::tempdir().unwrap();
+        let profile = profile(temporary.path());
+        let target = temporary.path().join("instances/n-test");
+        fs::create_dir_all(target.join("home/cache")).unwrap();
+        fs::write(target.join("home/cache/output"), "disposable").unwrap();
+        let outside = temporary.path().join("outside");
+        fs::write(&outside, "outside data").unwrap();
+        let saved = SavedInstance::open(&profile, "n-test").unwrap();
+        let rules = saved.removal_rules().unwrap();
+        // A fresh thread, so the test harness keeps its access.
+        let enforced = std::thread::spawn(move || {
+            let enforcement = crate::landlock::restrict(
+                rules,
+                crate::landlock::Target::Thread,
+                crate::landlock::Mode::BestEffort,
+                "a test",
+            )
+            .unwrap();
+            saved.remove().unwrap();
+            if enforcement != crate::landlock::Enforcement::None {
+                assert!(fs::remove_file(&outside).is_err());
+                assert!(fs::read(&outside).is_err());
+            }
+            enforcement != crate::landlock::Enforcement::None
+        })
+        .join()
+        .unwrap();
+        assert!(!target.exists());
+        if !enforced {
+            eprintln!("skipped the denial checks: Landlock is not enforced here");
+        }
     }
 
     #[test]

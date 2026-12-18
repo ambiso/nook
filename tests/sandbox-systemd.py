@@ -12,6 +12,17 @@ machine.wait_until_succeeds("test -S /run/user/1000/pipewire-0")
 machine.wait_until_succeeds("test -S /run/user/1000/pulse/native")
 
 
+with subtest("Landlock is available, and alice requires it"):
+    # alice's helpers fail without Landlock, so the checks below that sync
+    # desktop entries, delete an instance and complete directories run
+    # restricted.
+    machine.succeed("grep -qw landlock /sys/kernel/security/lsm")
+    machine.succeed("grep -qxF $'landlock\\t8\\trequired' /etc/sandbox/profiles/ualice/check/profile")
+    bob_profile = "/etc/sandbox/profiles/ubob/dev/profile"
+    machine.succeed(f"test -f {bob_profile}")
+    machine.fail(f"grep -q '^landlock' {bob_profile}")
+
+
 with subtest("NixOS and standalone host units share the supervisor contract"):
     # The standalone installer can render its unit into an offline root. This
     # compares both real generators without changing the VM's active units.
@@ -60,6 +71,18 @@ with subtest("NixOS and standalone host units share the supervisor contract"):
 
 def as_owner(command):
     return "su - alice -c " + shlex.quote("set -e; " + command)
+
+
+with subtest("desktop sync without exports only prunes existing outputs"):
+    machine.succeed(
+        as_owner(
+            'export XDG_DATA_HOME=$(mktemp -d); cd "$XDG_DATA_HOME"; '
+            "mkdir -m 0555 applications; mkdir -p nook-sandbox/icons/check; "
+            "touch nook-sandbox/icons/check/stale.png; "
+            "nk sync-desktop-entries check; "
+            "test ! -e applications/nook-sandbox; test ! -e nook-sandbox/icons/check"
+        )
+    )
 
 
 def completion_session(socket, questions):
