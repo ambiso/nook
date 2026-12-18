@@ -5,15 +5,7 @@ function __nook_status_preexec --on-event fish_preexec
 end
 
 function __nook_status_postexec --on-event fish_postexec
-    set -l exit_status $status
-    switch $exit_status
-        case 0
-            @report@ done fish
-        case 130
-            @report@ idle fish
-        case '*'
-            @report@ error fish "exit status $exit_status"
-    end
+    @report@ finished fish $status
 end
 
 function __nook_status_exit --on-event fish_exit

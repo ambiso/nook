@@ -11,11 +11,7 @@ __nook_status_precmd() {
   local exit_status=$?
   [[ -n $__nook_status_ran ]] || return 0
   __nook_status_ran=''
-  case $exit_status in
-    0) @report@ done zsh ;;
-    130) @report@ idle zsh ;;
-    *) @report@ error zsh "exit status $exit_status" ;;
-  esac
+  @report@ finished zsh "$exit_status"
 }
 
 __nook_status_exit() {

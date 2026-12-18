@@ -1222,7 +1222,7 @@ for desktop_id, query in [
 
     def wait_in_log(status_log, text):
         return (
-            f"for attempt in $(seq 1 600); do grep -qF {shlex.quote(text)} {status_log} "
+            f"for attempt in $(seq 1 600); do grep -aqF {shlex.quote(text)} {status_log} 2>/dev/null "
             "&& break; sleep 0.1; done"
         )
 
@@ -1236,15 +1236,17 @@ for desktop_id, query in [
     status_log = "/tmp/status-shell.log"
     assert (
         in_terminal(
-            "sleep 1; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
-            "printf 'echo rc=$NOOK_RC\\r'; "
-            + wait_in_log(status_log, "rc=ran")
+            wait_in_log(status_log, "state=clear:id=nook/status/main")
+            + "; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
+            "printf 'echo rc=$NOOK_RC\\r'; printf 'bash -c \"exit 130\"\\r'; "
+            + wait_in_log(status_log, "state=idle:id=shell")
             + "; printf 'exit 37\\r'; sleep 2",
             "nk launch status",
             status_log,
         )
         == 37
     )
+    machine.succeed(f"grep -q rc=ran {status_log}")
     machine.succeed(f"grep -q previous=37 {status_log}")
     reports = status_reports(status_log)
     assert [r for r in reports if r["id"] == "nook/status/main"] == [
@@ -1258,7 +1260,7 @@ for desktop_id, query in [
     ], reports
     shell = [r for r in reports if r["id"] == "shell"]
     assert all(r.get("app", "bash") == "bash" for r in shell), shell
-    assert [(r["state"], r.get("msg")) for r in shell[:8]] == [
+    assert [(r["state"], r.get("msg")) for r in shell[:10]] == [
         ("working", "true"),
         ("done", None),
         ("working", "false"),
@@ -1267,19 +1269,21 @@ for desktop_id, query in [
         ("done", None),
         ("working", "echo rc=$NOOK_RC"),
         ("done", None),
+        ("working", 'bash -c "exit 130"'),
+        ("idle", None),
     ], shell
-    assert [r["state"] for r in shell[8:]] == ["working", "clear"], shell
+    assert [r["state"] for r in shell[10:]] == ["working", "clear"], shell
 
     # With arguments the shell starts untouched.
     status_log = "/tmp/status-arguments.log"
-    assert in_terminal("sleep 5", "nk shell status -- -c 'echo plain'", status_log) == 0
+    assert in_terminal(":", "nk shell status -- -c 'echo plain'", status_log) == 0
     machine.succeed(f"grep -q plain {status_log}")
     assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
 
     # A failed entry leaves an error record behind.
     cli("stop status")
     status_log = "/tmp/status-error.log"
-    assert in_terminal("sleep 5", "nk launch status --join", status_log) != 0
+    assert in_terminal(":", "nk launch status --join", status_log) != 0
     assert status_reports(status_log) == [
         {
             "state": "error",
@@ -1293,7 +1297,8 @@ for desktop_id, query in [
     status_log = "/tmp/status-unlisted.log"
     assert (
         in_terminal(
-            "sleep 1; printf 'false\\r'; printf 'echo un=$((6*7))\\r'; "
+            wait_in_log(status_log, "state=clear:id=nook/status-unlisted/main")
+            + "; printf 'false\\r'; printf 'echo un=$((6*7))\\r'; "
             + wait_in_log(status_log, "un=42")
             + "; printf 'exit\\r'; sleep 2",
             "nk launch status-unlisted",
@@ -1360,20 +1365,24 @@ for desktop_id, query in [
         )
         cli(f"launch {sandbox} -- bash -c " + shlex.quote(setup))
         status_log = f"/tmp/status-starship-{shell}.log"
+        ok, failed = "<starship ok>", "<starship st=1 err>"
         assert (
             in_terminal(
-                "sleep 2; printf 'true\\r'; sleep 1; printf 'false\\r'; sleep 1; "
+                wait_in_log(status_log, ok)
+                + "; printf 'true\\r'; "
+                + wait_in_log(status_log, "state=done:id=shell")
+                + "; printf 'false\\r'; "
+                + wait_in_log(status_log, failed)
                 # One command for all three shells; the typed line lacks
                 # its output, `sum42`.
-                "printf '%s\\r' 'printf %s%s su m42'; "
+                + "; printf '%s\\r' 'printf %s%s su m42'; "
                 + wait_in_log(status_log, "sum42")
-                + "; sleep 1; printf 'exit\\r'; sleep 2",
+                + "; printf 'exit\\r'; sleep 2",
                 f"nk launch {sandbox}",
                 status_log,
             )
             == 0
         )
-        ok, failed = "<starship ok>", "<starship st=1 err>"
         # fish runs its postexec event for `exit` too, before fish_exit.
         exited = [("done", None, shell)] if shell == "fish" else []
         assert prompts_and_reports(status_log) == [
