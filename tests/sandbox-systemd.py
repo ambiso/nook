@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import re
 import shlex
 import textwrap
 import time
@@ -1281,6 +1284,349 @@ for desktop_id, query in [
     assert "check\tn-from-tui\t" not in cli("list")
     machine.succeed("test ! -e /home/alice/.sandbox/check/instances/n-from-tui")
     machine.succeed(f"grep -Fx guest-output {shared_storage}/guest-marker")
+
+    # Program status (OSC 7501): nk reports while it starts an instance and
+    # clears that once it runs; a listed shell reports each command.
+    def status_reports(status_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
+        reports = []
+        for body in re.findall(rb"\x1b\]7501;([^\x1b\x07]*)\x1b\\", raw):
+            fields = dict(pair.split("=", 1) for pair in body.decode().split(":"))
+            if "msg" in fields:
+                fields["msg"] = base64.b64decode(fields["msg"]).decode()
+            reports.append(fields)
+        return reports
+
+    def terminal_command(command, log, *, token=None):
+        env = f"OSC7577_TOKEN={shlex.quote(token)} " if token else ""
+        return (
+            f"{env}TERM=xterm-256color timeout 120 script --quiet --flush --return --command "
+            + shlex.quote(f"stty rows 24 cols 100; {command}")
+            + f" {shlex.quote(log)}"
+        )
+
+    def in_terminal(keys, command, log, *, token=None):
+        run = as_owner(terminal_command(command, log, token=token))
+        return machine.execute(f"({keys}) | {run}")[0]
+
+    def wait_in_log(status_log, text):
+        return (
+            f"for attempt in $(seq 1 600); do grep -aqF {shlex.quote(text)} {status_log} 2>/dev/null "
+            "&& break; sleep 0.1; done"
+        )
+
+    # ignorespace keeps ` true` out of the history: its report must not carry
+    # the line before it, `false`, as its command line.
+    # The user's EXIT trap must see the shell's status after the clear report.
+    trap = shlex.quote("trap 'echo previous=$?' EXIT")
+    bashrc = f"printf '%s\\n' 'export NOOK_RC=ran' HISTCONTROL=ignorespace {trap} > ~/.bashrc"
+    cli("launch status -- bash -c " + shlex.quote(bashrc))
+    cli("stop status")
+    status_log = "/tmp/status-shell.log"
+    assert (
+        in_terminal(
+            wait_in_log(status_log, "state=clear:id=nook/status/main")
+            + "; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
+            "printf 'echo rc=$NOOK_RC\\r'; printf 'bash -c \"exit 130\"\\r'; "
+            + wait_in_log(status_log, "state=idle:id=shell")
+            + "; printf 'exit 37\\r'; sleep 2",
+            "nk launch status",
+            status_log,
+        )
+        == 37
+    )
+    machine.succeed(f"grep -q rc=ran {status_log}")
+    machine.succeed(f"grep -q previous=37 {status_log}")
+    reports = status_reports(status_log)
+    assert [r for r in reports if r["id"] == "nook/status/main"] == [
+        {
+            "state": "working",
+            "id": "nook/status/main",
+            "app": "nook",
+            "msg": "Starting status main",
+        },
+        {"state": "clear", "id": "nook/status/main"},
+    ], reports
+    shell = [r for r in reports if r["id"] == "shell"]
+    assert all(r.get("app", "bash") == "bash" for r in shell), shell
+    assert [(r["state"], r.get("msg")) for r in shell[:10]] == [
+        ("working", "true"),
+        ("done", None),
+        ("working", "false"),
+        ("error", "exit status 1"),
+        ("working", None),
+        ("done", None),
+        ("working", "echo rc=$NOOK_RC"),
+        ("done", None),
+        ("working", 'bash -c "exit 130"'),
+        ("idle", None),
+    ], shell
+    assert [r["state"] for r in shell[10:]] == ["working", "clear"], shell
+
+    # With arguments the shell starts untouched.
+    status_log = "/tmp/status-arguments.log"
+    assert in_terminal(":", "nk shell status -- -c 'echo plain'", status_log) == 0
+    machine.succeed(f"grep -q plain {status_log}")
+    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
+
+    # A failed entry leaves an error record behind.
+    cli("stop status")
+    status_log = "/tmp/status-error.log"
+    assert in_terminal(":", "nk launch status --join", status_log) != 0
+    assert status_reports(status_log) == [
+        {
+            "state": "error",
+            "id": "nook/status/main",
+            "app": "nook",
+            "msg": "instance is not running; omit --join to start it",
+        }
+    ]
+
+    # A shell not listed in shellStatus reports nothing itself.
+    status_log = "/tmp/status-unlisted.log"
+    assert (
+        in_terminal(
+            wait_in_log(status_log, "state=clear:id=nook/status-unlisted/main")
+            + "; printf 'false\\r'; printf 'echo un=$((6*7))\\r'; "
+            + wait_in_log(status_log, "un=42")
+            + "; printf 'exit\\r'; sleep 2",
+            "nk launch status-unlisted",
+            status_log,
+        )
+        == 0
+    )
+    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
+    cli("stop status-unlisted")
+
+    # Starship, set up the usual way in each shell, must still draw its prompt
+    # with the exit status the command left: the hooks keep the user's own.
+    # The prompt prints a marker and that status, so the stream shows each
+    # prompt in order with the reports.
+    starship_toml = textwrap.dedent(
+        """\
+        add_newline = false
+        format = "<starship $status$character"
+        [status]
+        disabled = false
+        format = "st=$status "
+        [character]
+        success_symbol = "ok>"
+        error_symbol = "err>"
+        """
+    )
+    prompt_or_report = re.compile(
+        rb"<starship (st=\d+ )?(ok|err)>|\x1b\]7501;([^\x1b\x07]*)\x1b\\"
+    )
+
+    def prompts_and_reports(status_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
+        events = []
+        for match in prompt_or_report.finditer(raw):
+            if match[3] is None:
+                event = ("prompt", match[0].decode())
+            else:
+                fields = dict(p.split("=", 1) for p in match[3].decode().split(":"))
+                if fields["id"] != "shell":
+                    continue
+                message = fields.get("msg")
+                if message is not None:
+                    message = base64.b64decode(message).decode()
+                event = (fields["state"], message, fields.get("app"))
+            # A line editor may draw the same prompt again while it waits.
+            if not events or events[-1] != event:
+                events.append(event)
+        return events
+
+    for sandbox, shell, rc_file, rc_line in [
+        ("status", "bash", ".bashrc", 'eval "$(starship init bash)"'),
+        ("status-zsh", "zsh", ".zshrc", 'eval "$(starship init zsh)"'),
+        (
+            "status-fish",
+            "fish",
+            ".config/fish/config.fish",
+            "starship init fish | source",
+        ),
+    ]:
+        setup = (
+            "mkdir -p ~/.config/fish && "
+            f"printf '%s' {shlex.quote(starship_toml)} > ~/.config/starship.toml && "
+            f"printf '%s\\n' {shlex.quote(rc_line)} > ~/{rc_file}"
+        )
+        cli(f"launch {sandbox} -- bash -c " + shlex.quote(setup))
+        status_log = f"/tmp/status-starship-{shell}.log"
+        ok, failed = "<starship ok>", "<starship st=1 err>"
+        assert (
+            in_terminal(
+                wait_in_log(status_log, ok)
+                + "; printf 'true\\r'; "
+                + wait_in_log(status_log, "state=done:id=shell")
+                + "; printf 'false\\r'; "
+                + wait_in_log(status_log, failed)
+                # One command for all three shells; the typed line lacks
+                # its output, `sum42`.
+                + "; printf '%s\\r' 'printf %s%s su m42'; "
+                + wait_in_log(status_log, "sum42")
+                + "; printf 'exit\\r'; sleep 2",
+                f"nk launch {sandbox}",
+                status_log,
+            )
+            == 0
+        )
+        # fish runs its postexec event for `exit` too, before fish_exit.
+        exited = [("done", None, shell)] if shell == "fish" else []
+        assert prompts_and_reports(status_log) == [
+            ("prompt", ok),
+            ("working", "true", shell),
+            ("done", None, shell),
+            ("prompt", ok),
+            ("working", "false", shell),
+            ("error", "exit status 1", shell),
+            ("prompt", failed),
+            ("working", "printf %s%s su m42", shell),
+            ("done", None, shell),
+            ("prompt", ok),
+            ("working", "exit", shell),
+            *exited,
+            ("clear", None, None),
+        ], (shell, prompts_and_reports(status_log))
+        cli(f"stop {sandbox}")
+
+    # Program resume (OSC 7577): nk reports how to bring a session back,
+    # signed with the terminal's token, and clears that when the user ends it.
+    resume_token = "abcdefghijklmnopqrstuv"
+
+    def resume_reports(resume_log):
+        raw = base64.b64decode(machine.succeed(f"base64 -w0 {resume_log}"))
+        reports = []
+        for body in re.findall(rb"\x1b\]7577;([^\x1b\x07]*)\x1b\\", raw):
+            body = body.decode()
+            signed, mac = body.rsplit(":mac=", 1)
+            assert mac == hashlib.sha256(f"{signed}:{resume_token}".encode()).hexdigest(), body
+            fields = dict(pair.split("=", 1) for pair in signed.split(":"))
+            if "argv" in fields:
+                fields["argv"] = [
+                    base64.b64decode(part).decode() for part in fields["argv"].split(",")
+                ]
+            reports.append(fields)
+        return reports
+
+    def resume_terminal(command, log, keys=":"):
+        return in_terminal(keys, command, log, token=resume_token)
+
+    # Commands and redirected input must not register an interactive shell.
+    resume_log = "/tmp/resume-command.log"
+    command = "nk launch resumable --cwd /etc -- bash -c 'pwd; echo resumed-$((6*7))'"
+    assert resume_terminal(command, resume_log) == 0
+    machine.succeed(f"grep -q resumed-42 {resume_log}")
+    assert resume_reports(resume_log) == []
+
+    resume_log = "/tmp/resume-stdin.log"
+    assert resume_terminal("nk launch resumable < /dev/null", resume_log) == 0
+    assert resume_reports(resume_log) == []
+
+    # Replay the actual report and check both the guest directory and the
+    # next report. Configured directories can fall back to home on either run.
+    resume_base = ["nk", "resume", "-v1", "resumable", "main"]
+    for case, command, directory, options in [
+        ("home", "nk launch resumable", "/home/alice", []),
+        ("cwd", "nk launch resumable --cwd /etc", "/etc", ["--prefer-cwd", "/etc"]),
+        (
+            "fallback",
+            "nk launch resumable --cwd /nonexistent",
+            "/home/alice",
+            ["--prefer-cwd", "/nonexistent"],
+        ),
+        ("strict", "nk resume -v1 resumable main --cwd /etc", "/etc", ["--cwd", "/etc"]),
+    ]:
+        for phase in ["launch", "restore"]:
+            resume_log = f"/tmp/resume-{case}-{phase}.log"
+            marker = f"dir-{directory}-42"
+            keys = (
+                wait_in_log(resume_log, "]7577;")
+                + "; printf 'echo dir-$PWD-$((6*7))\\r'; "
+                + wait_in_log(resume_log, marker)
+                + "; printf 'exit\\r'"
+            )
+            assert resume_terminal(command, resume_log, keys) == 0, (case, phase)
+            machine.succeed(f"grep -qF {marker} {resume_log}")
+            registered, cleared = resume_reports(resume_log)
+            assert registered["argv"] == resume_base + options, registered
+            assert cleared["clear"] == "1" and cleared["pid"] == registered["pid"]
+            command = shlex.join(registered["argv"])
+
+    # Wait until the guest actually responds before stopping it. Registration
+    # alone happens before the entry helper has opened the shell.
+    def stop_session(case, launch_args, stop_args):
+        log = f"/tmp/resume-{case}.log"
+        done = f"/tmp/resume-{case}.done"
+        run = terminal_command(f"nk launch resumable {launch_args}", log, token=resume_token)
+        keys = (
+            wait_in_log(log, "]7577;")
+            + "; printf 'echo ready-$((6*7))\\r'; "
+            + f"while ! test -e {done}; do sleep 0.1; done"
+        )
+        machine.succeed(
+            f"( ({keys}) | "
+            + as_owner(f"{run} || true; touch {done}")
+            + ") >/dev/null 2>&1 &"
+        )
+        machine.wait_until_succeeds(f"grep -aqF ready-42 {log}")
+        cli(f"stop resumable {stop_args}")
+        machine.wait_until_succeeds(f"test -e {done}")
+        return resume_reports(log)
+
+    # Stopped main instances can come back. Stopped ephemeral ones cannot.
+    [registered] = stop_session("stopped", "", "")
+    assert registered["argv"] == resume_base, registered
+    registered, cleared = stop_session("ephemeral", "--ephemeral", "--all")
+    assert cleared["clear"] == "1" and cleared["pid"] == registered["pid"]
+    assert registered["argv"][:4] == resume_base[:4], registered
+    assert len(registered["argv"]) == 5 and registered["argv"][4].startswith("e-")
+
+    def resume_fails(command, message):
+        log = "/tmp/resume-failed.log"
+        assert resume_terminal(command, log) != 0, command
+        machine.succeed(f"grep -aqF -- {shlex.quote(message)} {log}")
+
+    # Resume v1 only accepts shells, including when a directory is specified.
+    resume_fails("nk resume -v1 resumable main --cwd /etc -- vim", "unexpected argument")
+    # A saved directory that is gone fails instead of starting elsewhere.
+    resume_fails(
+        "nk resume -v1 resumable main --cwd /nonexistent",
+        "cannot resume in /nonexistent",
+    )
+    # Only sandboxes with resume on, only versions this nk knows, and only the
+    # v1 grammar.
+    resume_fails(
+        "nk resume -v1 check main",
+        "resume is turned off for check (programs.nook.sandboxes.check.resume)",
+    )
+    resume_fails(
+        "nk resume -v2 resumable main",
+        "-v2 is not supported by this nk (supported: -v1)",
+    )
+    resume_fails("nk resume -v1 resumable main --cwd etc", "--cwd <DIR>")
+    resume_fails(
+        "nk resume -v1 resumable e-0123456789abcdef",
+        "ephemeral instance e-0123456789abcdef no longer exists",
+    )
+    # Nor does a deleted named instance: launching it would make a new one.
+    resume_fails(
+        "nk resume -v1 resumable n-deleted",
+        "named instance n-deleted no longer exists",
+    )
+    # Exercise an actual shell in a profile without resume.
+    resume_log = "/tmp/resume-off.log"
+    keys = wait_in_log(resume_log, "state=clear:id=nook/check/main") + "; printf 'exit\\r'"
+    assert resume_terminal("nk launch check", resume_log, keys) == 0
+    assert resume_reports(resume_log) == []
+
+    # The token never reaches the guest.
+    resume_log = "/tmp/resume-token.log"
+    command = "nk launch resumable -- bash -c 'echo token=${OSC7577_TOKEN-unset}'"
+    assert resume_terminal(command, resume_log) == 0
+    machine.succeed(f"grep -q token=unset {resume_log}")
+    cli("stop resumable")
 
     # A template's non-persistent main home must not make named homes temporary.
     cli("launch fallback --name project -- bash -ec 'touch ~/saved'")

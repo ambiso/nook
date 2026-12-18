@@ -757,6 +757,94 @@ deletion is not transactional. Bind-mount sources outside the instance's saved
 directory are left alone. Main instances belong to their Nix profile and cannot be
 deleted this way; ephemeral homes disappear when stopped.
 
+### Terminal status
+
+Terminals that track several programs at once, such as
+[Rex](https://www.superlogical.com/rex/docs/build/program-status), learn what a
+program is doing through the program status protocol (OSC 7501). `nk` reports
+an instance it starts as working, `Starting dev main`, and removes that report
+once the instance runs. When `nk` fails before it hands over to the
+instance, such as when the instance doesn't start, it leaves an error with
+the message, so the terminal can keep showing it after `nk` has exited. A
+refused entry, such as cancelled authentication, and a failing command inside
+the sandbox end with their exit status and leave no error.
+Programs inside the sandbox that report for themselves reach the terminal
+unchanged. Terminals without the protocol ignore the reports.
+
+Interactive shells can report each command too: working with the command line
+while it runs, then done, or an error with its exit status. List the shells
+that should do this:
+
+```nix
+programs.nook.sandboxes.dev.shellStatus = [ "bash" "zsh" "fish" ];
+```
+
+Nook injects the integration when it starts the guest's `$SHELL`
+interactively without arguments, and only for a listed shell. Your own startup
+files still load: bash's `~/.bashrc` first, then the hooks; zsh's files from
+your `ZDOTDIR` or home; fish's configuration before the hooks. Leave a shell
+out when it already reports for itself; it then starts untouched. `nk shell
+dev -- -c …`, scripts and commands run without the integration. The default
+is no shells. bash takes the command line from its history: a line it does
+not record there, through `HISTCONTROL`, `HISTIGNORE` or `set +o history`, is
+reported without one.
+
+### Resuming after a terminal restart
+
+Terminals that implement the
+[program resume protocol](https://www.superlogical.com/rex/docs/build/program-resume)
+(OSC 7577), such as Rex, can bring a sandbox session back after they restart.
+It is off by default; turn it on per sandbox:
+
+```nix
+programs.nook.sandboxes.dev.resume = true;
+```
+
+When `nk` starts an interactive shell in such a sandbox (`nk shell dev`, or
+`nk launch dev` without a command) on a terminal that gave it a resume token,
+it reports `nk resume -v1 dev main` with the directory policy described below.
+Both stdin and stdout must be terminals. The current profile and the running
+instance must both have resume enabled. Disabling it stops new reports
+immediately. Enabling it for an older instance requires a restart or reload.
+
+When the shell exits normally, `nk` withdraws the report. The record survives
+a terminal closure, a stopped main or named instance, or a session ended by
+SIGHUP, SIGTERM or SIGKILL. A stopped ephemeral instance cannot come back, so
+`nk` withdraws that record. It learns of a signal in the guest only from the exit
+status, 128 plus the signal's number, so it cannot tell a shell killed that
+way from one that exits with 129, 137 or 143 itself: `exit` right after a
+command killed by SIGTERM keeps the session too.
+Commands (`nk launch dev -- make`) are never reported: the terminal would run
+them again after a restart, and one interrupted by closing the terminal may
+not be safe to run twice. Shells started with arguments and desktop launchers
+are not reported either.
+
+`nk resume` restores interactive shells only. Terminals save this command,
+so each released version keeps its argument format.
+
+```sh
+nk resume -v1 PROFILE INSTANCE [--cwd DIR | --prefer-cwd DIR]
+```
+
+- `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
+  is started; a named one comes back only while its saved home exists, an
+  ephemeral one only while it still runs.
+- `--cwd` requires the specified absolute guest directory to exist. Nook uses
+  this for a working directory translated from the host.
+- `--prefer-cwd` is for shells only. A saved entry directory or a directory
+  specified with `nk launch --cwd` or `nk shell --cwd` can be missing. Only
+  the guest knows whether it entered that directory. On each restore it
+  tries the same absolute path and falls back to home with a warning.
+- Without either option, the session starts in the guest home. Changes to
+  the saved entry directory and the host working directory do not apply.
+- Use `nk launch PROFILE -- COMMAND …` to run a command explicitly.
+  `nk resume` rejects commands and unknown versions.
+
+The token stays with `nk` on the host. Whoever holds it can register commands
+that the terminal later runs as you, so Nook never passes it into a sandbox:
+`hostEnvironment` and `environment` refuse `OSC7577_TOKEN`. Programs inside
+the sandbox cannot register commands of their own.
+
 ### Volumes and host directories
 
 Use `mounts` when an application needs storage outside its sandbox home. A

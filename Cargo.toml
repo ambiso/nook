@@ -17,6 +17,7 @@ name = "nk"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 colored_json = "5"
@@ -32,6 +33,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11.3"
 signal-hook = "0.3"
 tempfile = "3"
 unicode-width = "0.2"
