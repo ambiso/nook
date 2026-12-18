@@ -1,5 +1,12 @@
 # Report the interactive shell's state to the terminal: program status
-# (OSC 7501), record `shell`. Usage: report STATE APP [MESSAGE]
+# (OSC 7501), record `shell`. All three shells use the same exit mapping.
+if [[ $1 == finished ]]; then
+  case $3 in
+    0) set -- done "$2" ;;
+    130) set -- idle "$2" ;;
+    *) set -- error "$2" "exit status $3" ;;
+  esac
+fi
 state=$1
 app=$2
 body="state=$state:id=shell"

@@ -27,11 +27,7 @@ __nook_status_precmd() {
   __nook_status_seen=$(__nook_status_newest)
   if [[ -n ${__nook_status_ran-} ]]; then
     __nook_status_ran=''
-    case $exit_status in
-      0) @report@ done bash ;;
-      130) @report@ idle bash ;;
-      *) @report@ error bash "exit status $exit_status" ;;
-    esac
+    @report@ finished bash "$exit_status"
   fi
   return "$exit_status"
 }

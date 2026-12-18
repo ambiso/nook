@@ -8,21 +8,10 @@ use std::io::{self, IsTerminal, Write};
 /// The most decoded bytes the protocol allows in `msg`.
 const MESSAGE_LIMIT: usize = 2048;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Working,
-    Error,
+enum State<'a> {
+    Working(&'a str),
+    Error(&'a str),
     Clear,
-}
-
-impl State {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Working => "working",
-            Self::Error => "error",
-            Self::Clear => "clear",
-        }
-    }
 }
 
 /// The record `nk` keeps for one instance: `nook/<profile>/<instance>`, or
@@ -48,41 +37,39 @@ impl Record {
     }
 
     pub fn working(&self, message: &str) {
-        self.send(State::Working, Some(message));
+        self.send(State::Working(message));
     }
 
     pub fn error(&self, message: &str) {
-        self.send(State::Error, Some(message));
+        self.send(State::Error(message));
     }
 
     pub fn clear(&self) {
-        self.send(State::Clear, None);
+        self.send(State::Clear);
     }
 
     // Best effort: a report never changes what `nk` does, so write errors are
     // ignored, and nothing is written unless stdout is the terminal itself.
-    fn send(&self, state: State, message: Option<&str>) {
+    fn send(&self, state: State<'_>) {
         let Some(id) = &self.id else { return };
         let mut output = io::stdout();
         if !output.is_terminal() {
             return;
         }
-        let _ = output.write_all(report(state, id, message).as_bytes());
+        let _ = output.write_all(report(state, id).as_bytes());
         let _ = output.flush();
     }
 }
 
 /// `ESC ] 7501 ; state=…:id=…:app=nook[:msg=…] ESC \`
-pub fn report(state: State, id: &str, message: Option<&str>) -> String {
-    let mut body = format!("state={}:id={id}", state.as_str());
-    if state != State::Clear {
-        body.push_str(":app=nook");
-    }
-    if let Some(message) = message {
-        body.push_str(":msg=");
-        body.push_str(&BASE64.encode(sanitized_message(message)));
-    }
-    format!("\x1b]7501;{body}\x1b\\")
+fn report(state: State<'_>, id: &str) -> String {
+    let (state, message) = match state {
+        State::Working(message) => ("working", message),
+        State::Error(message) => ("error", message),
+        State::Clear => return format!("\x1b]7501;state=clear:id={id}\x1b\\"),
+    };
+    let message = BASE64.encode(sanitized_message(message));
+    format!("\x1b]7501;state={state}:id={id}:app=nook:msg={message}\x1b\\")
 }
 
 /// The id grammar: up to 8 `/`-separated segments of `[A-Za-z0-9_.+-]{1,32}`,
@@ -123,15 +110,15 @@ mod tests {
     #[test]
     fn reports_follow_the_wire_format() {
         assert_eq!(
-            report(State::Working, "nook/dev/main", Some("Starting dev main")),
+            report(State::Working("Starting dev main"), "nook/dev/main"),
             "\x1b]7501;state=working:id=nook/dev/main:app=nook:msg=U3RhcnRpbmcgZGV2IG1haW4=\x1b\\"
         );
         assert_eq!(
-            report(State::Clear, "nook/dev/main", None),
+            report(State::Clear, "nook/dev/main"),
             "\x1b]7501;state=clear:id=nook/dev/main\x1b\\"
         );
         assert_eq!(
-            report(State::Error, "nook/dev/n-x", Some("boom")),
+            report(State::Error("boom"), "nook/dev/n-x"),
             "\x1b]7501;state=error:id=nook/dev/n-x:app=nook:msg=Ym9vbQ==\x1b\\"
         );
     }
