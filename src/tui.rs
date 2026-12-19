@@ -96,8 +96,44 @@ fn status_span(state: InstanceState) -> Span<'static> {
     Span::styled(format!(" {label:<STATUS_WIDTH$}"), style)
 }
 
+fn group_summary(entries: &[Choice], usage: &[Usage]) -> (Span<'static>, Usage) {
+    let active = entries
+        .iter()
+        .zip(usage)
+        .filter(|(entry, _)| entry.state.running)
+        .map(|(_, sample)| sample);
+    let running = active.clone().count();
+    let (dot, style) = if running > 0 {
+        ("●", Style::new().fg(Color::Green))
+    } else {
+        ("○", Style::new().add_modifier(Modifier::DIM))
+    };
+    let status = Span::styled(format!(" {dot} {running}/{} running", entries.len()), style);
+    if running == 0 {
+        return (status, Usage::default());
+    }
+
+    // Sum before formatting. A missing sample makes only that metric unknown.
+    let total_bytes = |field: fn(&Usage) -> Option<u64>| {
+        active
+            .clone()
+            .try_fold(0_u64, |sum, sample| sum.checked_add(field(sample)?))
+    };
+    let totals = Usage {
+        ram_bytes: total_bytes(|u| u.ram_bytes),
+        swap_bytes: total_bytes(|u| u.swap_bytes),
+        cpu_percent: active.clone().map(|u| u.cpu_percent).sum(),
+        uptime_seconds: active
+            .clone()
+            .try_fold(0, |oldest, u| Some(oldest.max(u.uptime_seconds?))),
+        ..Usage::default()
+    };
+    (status, totals)
+}
+
 struct Columns {
     name: usize,
+    stat_width: usize,
     stats_count: usize,
     /// Cells for the entry directory, `None` while the column is hidden.
     directory: Option<usize>,
@@ -115,7 +151,9 @@ impl Columns {
         profiles: &[Profile],
         entries: &[Choice],
         visible: &[VisibleRow<'_>],
-        directories: &[Option<String>],
+        directories: &[Option<&str>],
+        status_width: usize,
+        has_summaries: bool,
     ) -> Self {
         let name = entries
             .iter()
@@ -135,16 +173,18 @@ impl Columns {
             .unwrap_or(0)
             .max("Sandbox".len());
         // Reserve two cells for the selection marker.
-        let base_width = 2 + name + 1 + STATUS_WIDTH;
+        let base_width = 2 + name + 1 + status_width;
         // Count only the stats `stats` shows, so the rest is left to the
         // directory: RAM and swap come as a pair, and there are four at most.
-        let stats_count = match width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH) {
+        let stat_width = Self::STAT_WIDTH + if has_summaries { 2 } else { 0 };
+        let stats_count = match width.saturating_sub(base_width) / (1 + stat_width) {
             0 | 1 => 0,
             fitting => fitting.min(Self::STATS),
         };
-        let used = base_width + stats_count * (1 + Self::STAT_WIDTH) + Self::DIRECTORY_GAP.len();
+        let used = base_width + stats_count * (1 + stat_width) + Self::DIRECTORY_GAP.len();
         Self {
             name,
+            stat_width,
             stats_count,
             directory: Self::directory_width(width.saturating_sub(used), directories),
         }
@@ -155,7 +195,7 @@ impl Columns {
     /// component after `…/`: a shortened path still tells which directory it
     /// is. A long last component hides the column rather than all of them
     /// becoming an unreadable `…`.
-    fn directory_width(available: usize, directories: &[Option<String>]) -> Option<usize> {
+    fn directory_width(available: usize, directories: &[Option<&str>]) -> Option<usize> {
         let needed = directories.iter().flatten().map(|d| narrowest(d)).max()?;
         (available >= needed.max(Self::DIRECTORY_HEADER.len())).then_some(available)
     }
@@ -175,21 +215,38 @@ impl Columns {
         ))
     }
 
-    fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str) -> String {
+    fn stats(
+        &self,
+        ram: &str,
+        swap: &str,
+        uptime: &str,
+        cpu: &str,
+        summary: bool,
+        selected: bool,
+    ) -> String {
         let mut text = String::new();
-        let mut append = |value| {
+        let mut append = |value: &str, symbol: &str| {
             use std::fmt::Write;
-            let _ = write!(text, " {value:>width$}", width = Self::STAT_WIDTH);
+            let prefix = if summary && value != "—" {
+                symbol
+            } else {
+                ""
+            };
+            let padding = self
+                .stat_width
+                .saturating_sub(prefix.width() + value.width());
+            let _ = write!(text, " {:padding$}{prefix}{value}", "");
         };
         if self.stats_count >= 3 {
-            append(uptime);
+            // Some terminal fonts draw ↑ with the same stroke at both weights.
+            append(uptime, if selected { "⬆ " } else { "↑ " });
         }
         if self.stats_count >= 4 {
-            append(cpu);
+            append(cpu, "∑ ");
         }
         if self.stats_count >= 2 {
-            append(ram);
-            append(swap);
+            append(ram, "∑ ");
+            append(swap, "∑ ");
         }
         text
     }
@@ -384,6 +441,45 @@ fn visible_rows<'a>(
     rows
 }
 
+fn fold_rows(rows: &mut Vec<VisibleRow<'_>>, entries: &[Choice], collapsed: &[bool]) {
+    rows.retain_mut(|row| {
+        let entry = &entries[row.entry];
+        if !collapsed[entry.profile] {
+            return true;
+        }
+        if row.branch != Branch::Profile {
+            return false;
+        }
+        if entries
+            .get(row.entry + 1)
+            .is_some_and(|next| next.profile == entry.profile)
+        {
+            row.label = Cow::Owned(format!("▸ {}", row.label));
+        }
+        true
+    });
+}
+
+fn fold_key(key: KeyCode, entries: &[Choice], profile: usize, collapsed: &mut [bool]) -> usize {
+    match key {
+        KeyCode::Left => collapsed[profile] = true,
+        KeyCode::Right => collapsed[profile] = false,
+        KeyCode::Char(' ') => {
+            let any_open = entries
+                .iter()
+                .any(|entry| entry.instance != "main" && !collapsed[entry.profile]);
+            collapsed.fill(any_open);
+        }
+        _ => unreachable!(),
+    }
+    // Folding earlier groups also moves the selected profile's row.
+    entries
+        .iter()
+        .take_while(|entry| entry.profile != profile)
+        .filter(|entry| entry.instance == "main" || !collapsed[entry.profile])
+        .count()
+}
+
 fn highlight_in(hit: &Range<usize>, label: Range<usize>) -> Option<Range<usize>> {
     let start = hit.start.max(label.start);
     let end = hit.end.min(label.end);
@@ -473,6 +569,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
         let mut status: Option<String> = None;
         let mut query = String::new();
         let mut search_draft: Option<String> = None;
+        let mut collapsed = vec![false; profiles.len()];
         loop {
             if entries.is_empty() {
                 return Err("no sandbox profiles are configured".into());
@@ -481,7 +578,10 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 prompt.poll();
             }
             let active_query = search_draft.as_deref().unwrap_or(&query);
-            let visible = visible_rows(&entries, profiles, active_query);
+            let mut visible = visible_rows(&entries, profiles, active_query);
+            if active_query.is_empty() {
+                fold_rows(&mut visible, &entries, &collapsed);
+            }
             // Context rows show where a match lives but never receive launch or stop actions.
             let selectable: Vec<_> = visible
                 .iter()
@@ -495,6 +595,39 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
             let selected = cursor.map(|index| selectable[index]);
             selection.select(selected);
             let selected_choice = selected.map(|index| &entries[visible[index].entry]);
+            let (summaries, row_directories): (Vec<_>, Vec<_>) = visible
+                .iter()
+                .map(|row| {
+                    let i = row.entry;
+                    let profile = entries[i].profile;
+                    if !active_query.is_empty() || !collapsed[profile] {
+                        return (None, directories[i].as_deref());
+                    }
+                    let count = entries[i..]
+                        .iter()
+                        .take_while(|e| e.profile == profile)
+                        .count();
+                    if count == 1 {
+                        return (None, directories[i].as_deref());
+                    }
+                    let group = i..i + count;
+                    let directory = directories[group.clone()]
+                        .iter()
+                        .any(Option::is_some)
+                        .then_some("…");
+                    (
+                        Some(group_summary(&entries[group.clone()], &usage[group])),
+                        directory,
+                    )
+                })
+                .unzip();
+            let on_group = selected.is_some_and(|i| summaries[i].is_some());
+            let status_width = summaries
+                .iter()
+                .flatten()
+                .map(|(span, _)| span.width() - 1)
+                .max()
+                .unwrap_or(STATUS_WIDTH);
             terminal.draw(|frame| {
                 let [list_area, help_area] =
                     Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
@@ -508,21 +641,26 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     profiles,
                     &entries,
                     &visible,
-                    &directories,
+                    &row_directories,
+                    status_width,
+                    summaries.iter().any(Option::is_some),
                 );
                 let header = format!(
-                    "  {:<width$} {:<STATUS_WIDTH$}{}{}",
+                    "  {:<width$} {:<status_width$}{}{}",
                     "Sandbox",
                     "Status",
-                    columns.stats("RAM", "Swap", "Uptime", "CPU"),
+                    columns.stats("RAM", "Swap", "Uptime", "CPU", false, false),
                     columns.directory_header(),
                     width = columns.name,
                 );
                 frame.render_widget(Line::styled(header, Style::new().add_modifier(Modifier::BOLD)), header_area);
 
-                let rows = visible.iter().map(|row| {
+                let rows = visible.iter().zip(&summaries).enumerate().map(|(index, (row, summary))| {
                     let choice = &entries[row.entry];
-                    let usage = &usage[row.entry];
+                    let (status, usage) = match summary {
+                        Some((status, totals)) => (status.clone(), totals),
+                        None => (status_span(choice.state), &usage[row.entry]),
+                    };
                     let prefix = row.branch.prefix();
                     let name_width = columns.name - prefix.chars().count();
                     let cpu = usage.cpu_percent.map_or_else(
@@ -534,12 +672,16 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                         &format_bytes(usage.swap_bytes),
                         &format_uptime(usage.uptime_seconds),
                         &cpu,
+                        summary.is_some(),
+                        selected == Some(index),
                     );
                     let mut spans = vec![Span::raw(prefix)];
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
-                    spans.push(status_span(choice.state));
+                    let padding = status_width + 1 - status.width();
+                    spans.push(status);
+                    spans.push(Span::raw(" ".repeat(padding)));
                     spans.push(Span::raw(metrics));
-                    if let Some(directory) = columns.directory(directories[row.entry].as_deref()) {
+                    if let Some(directory) = columns.directory(row_directories[index]) {
                         spans.push(Span::styled(
                             directory,
                             Style::new().add_modifier(Modifier::DIM),
@@ -560,12 +702,14 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 let search_line = if search_draft.is_some() {
                     format!("/{active_query}_   Enter: apply   Esc: cancel   Ctrl+U: clear")
                 } else if query.is_empty() {
-                    "/: search by profile or instance".into()
+                    "/: search by profile or instance   ←/→: collapse/expand   Space: toggle all".into()
                 } else {
                     format!("/{query}   /: edit   Esc: clear")
                 };
                 let help = status.as_deref().unwrap_or(if visible.is_empty() {
                     "No matching instances"
+                } else if on_group {
+                    "↑/↓ j/k: select   Enter: expand   n: named   e: ephemeral   c: cwd   s: stop   q: quit"
                 } else {
                     "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   c: cwd   s: stop   d: delete   q: quit"
                 });
@@ -761,6 +905,19 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     }
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('/') => search_draft = Some(query.clone()),
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if query.is_empty() => {
+                        if let Some(choice) = selected_choice {
+                            if key.code == KeyCode::Right && !collapsed[choice.profile] {
+                                continue;
+                            }
+                            selection.select(Some(fold_key(
+                                key.code,
+                                &entries,
+                                choice.profile,
+                                &mut collapsed,
+                            )));
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         if let Some(cursor) = cursor {
                             selection.select(Some(selectable[(cursor + 1) % selectable.len()]));
@@ -770,6 +927,11 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                         if let Some(cursor) = cursor {
                             let previous = (cursor + selectable.len() - 1) % selectable.len();
                             selection.select(Some(selectable[previous]));
+                        }
+                    }
+                    KeyCode::Enter if on_group => {
+                        if let Some(choice) = selected_choice {
+                            collapsed[choice.profile] = false;
                         }
                     }
                     KeyCode::Enter => {
@@ -939,6 +1101,42 @@ mod tests {
     }
 
     #[test]
+    fn folding_keeps_the_selected_profile_and_marks_only_hidden_children() {
+        let entries =
+            [(0, "main"), (0, "n-project"), (1, "main")].map(|(profile, instance)| Choice {
+                profile,
+                instance: instance.into(),
+                state: InstanceState::default(),
+            });
+        let mut collapsed = [false; 2];
+        let row = |entry, branch, label| VisibleRow {
+            entry,
+            branch,
+            label: Cow::Borrowed(label),
+            matches: true,
+            highlights: vec![],
+        };
+        let mut rows = vec![
+            row(0, Branch::Profile, "dev"),
+            row(1, Branch::LastChild, "n-project"),
+            row(2, Branch::Profile, "Steam"),
+        ];
+        let expected = [
+            row(0, Branch::Profile, "▸ dev"),
+            row(2, Branch::Profile, "Steam"),
+        ];
+        assert_eq!(fold_key(KeyCode::Left, &entries, 0, &mut collapsed), 0);
+        fold_rows(&mut rows, &entries, &collapsed);
+        assert_eq!(rows, expected);
+        assert_eq!(fold_key(KeyCode::Right, &entries, 0, &mut collapsed), 0);
+        assert_eq!(collapsed, [false, false]);
+        assert_eq!(fold_key(KeyCode::Char(' '), &entries, 1, &mut collapsed), 1);
+        assert_eq!(collapsed, [true, true]);
+        assert_eq!(fold_key(KeyCode::Char(' '), &entries, 1, &mut collapsed), 2);
+        assert_eq!(collapsed, [false, false]);
+    }
+
+    #[test]
     fn named_instance_uses_the_selected_template_and_checks_duplicates() {
         let mut prompt = NamePrompt {
             profile: 1,
@@ -966,6 +1164,53 @@ mod tests {
             prompt.name = invalid.into();
             assert!(prompt.submit(&[]).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn collapsed_usage_counts_children_and_rounds_only_after_summing() {
+        let mut entries = ["main", "n-a", "n-b"].map(|instance| Choice {
+            profile: 0,
+            instance: instance.into(),
+            state: InstanceState {
+                running: instance != "main",
+                stopping: false,
+            },
+        });
+        let mut samples = [0, 60, 90].map(|seconds| Usage {
+            uptime_seconds: Some(seconds),
+            cpu_percent: Some(0.04),
+            ram_bytes: Some(1065),
+            swap_bytes: Some(512),
+            ..Usage::default()
+        });
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(
+            status,
+            Span::styled(" ● 2/3 running", Style::new().fg(Color::Green))
+        );
+        assert_eq!(total.uptime_seconds, Some(90));
+        assert_eq!(total.cpu_percent, Some(0.08));
+        assert_eq!(total.ram_bytes, Some(2130));
+        assert_eq!(format_bytes(total.ram_bytes), "2.1 KiB");
+        assert_eq!(total.swap_bytes, Some(1024));
+
+        entries[0].state.running = true;
+        samples[0].cpu_percent = None;
+        samples[0].ram_bytes = Some(u64::MAX);
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(status.content, " ● 3/3 running");
+        assert_eq!(total.cpu_percent, None);
+        assert_eq!(total.ram_bytes, None);
+        assert_eq!(total.swap_bytes, Some(1536));
+        for entry in &mut entries {
+            entry.state.running = false;
+        }
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(status.content, " ○ 0/3 running");
+        assert_eq!(total.cpu_percent, None);
+        assert_eq!(total.swap_bytes, None);
+        assert_eq!(total.ram_bytes, None);
+        assert_eq!(total.uptime_seconds, None);
     }
 
     #[test]
@@ -1010,23 +1255,52 @@ mod tests {
             instance: "main".into(),
             state: InstanceState::default(),
         }];
-        let directories = [Some("~/infrastructure".to_owned())];
+        let directories = [Some("~/infrastructure")];
         // Marker, "Sandbox", gap, status and the four stats take
         // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
         // however many more stats would fit in it.
         for width in [65 + 2 + 16, 120, 300] {
-            let columns = Columns::fit(width, &profiles, &entries, &[], &directories);
+            let columns = Columns::fit(
+                width,
+                &profiles,
+                &entries,
+                &[],
+                &directories,
+                STATUS_WIDTH,
+                false,
+            );
             assert_eq!(columns.stats_count, 4, "{width}");
             let row = format!(
                 "  {:<7} {:<STATUS_WIDTH$}{}{}",
                 "dev",
                 "",
-                columns.stats("1", "2", "3", "4"),
-                columns.directory(directories[0].as_deref()).unwrap(),
+                columns.stats("1", "2", "3", "4", false, false),
+                columns.directory(directories[0]).unwrap(),
             );
             assert_eq!(row.width(), 65 + 2 + 16, "{width}");
             assert!(row.ends_with("  ~/infrastructure"), "{width}");
         }
+    }
+
+    #[test]
+    fn summary_symbols_align_with_unmarked_values_and_skip_missing_samples() {
+        let columns = Columns::fit(100, &[], &[], &[], &[], 14, true);
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true, true),
+            "    ⬆ 24m 17s       ∑ 6.7% ∑ 1023.9 MiB        ∑ 0 B"
+        );
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true, false),
+            "    ↑ 24m 17s       ∑ 6.7% ∑ 1023.9 MiB        ∑ 0 B"
+        );
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", false, true),
+            "      24m 17s         6.7%   1023.9 MiB          0 B"
+        );
+        assert_eq!(
+            columns.stats("—", "—", "—", "—", true, true),
+            "            —".repeat(4)
+        );
     }
 
     #[test]
@@ -1074,24 +1348,18 @@ mod tests {
 
     #[test]
     fn the_directory_column_needs_its_header_and_every_last_component() {
-        let saved = |values: &[&str]| -> Vec<Option<String>> {
-            values
-                .iter()
-                .map(|value| Some((*value).into()))
-                .chain([None])
-                .collect()
-        };
         // Nothing saved: no column.
         assert_eq!(Columns::directory_width(80, &[None, None]), None);
         // Short values still need room for the header.
-        assert_eq!(Columns::directory_width(8, &saved(&["~/cv"])), None);
-        assert_eq!(Columns::directory_width(9, &saved(&["~/cv"])), Some(9));
+        assert_eq!(Columns::directory_width(8, &[Some("~/cv"), None]), None);
+        assert_eq!(Columns::directory_width(9, &[Some("~/cv"), None]), Some(9));
         // `~/a/b/project` may shorten to `…/project`; `~/infrastructure` may not.
-        let directories = saved(&["~/a/b/project", "~/infrastructure"]);
+        let directories = [Some("~/a/b/project"), Some("~/infrastructure"), None];
         assert_eq!(Columns::directory_width(15, &directories), None);
         assert_eq!(Columns::directory_width(16, &directories), Some(16));
         let columns = Columns {
             name: 0,
+            stat_width: Columns::STAT_WIDTH,
             stats_count: 0,
             directory: Some(10),
         };
