@@ -120,6 +120,18 @@ fn instance_lock_at(directory: &Path, instance: &str, expected_owner: u32) -> Re
     })?;
     Ok(file)
 }
+// A new, empty, read-only file at `path`. systemd creates the runtime
+// directory anew for every start, so anything already there, a symlink
+// included, is refused (O_CREAT | O_EXCL) rather than reused.
+fn empty_file(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o444)
+        .open(path)?;
+    Ok(())
+}
+
 fn pin(profile: &Profile, path: &Path, writable: bool) -> Result<File> {
     as_user(profile, || {
         // Pin the inode with the owner's credentials before any privileged
@@ -1581,6 +1593,21 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         "--setenv=container_host_build_id=".into(),
         "--setenv=container_host_variant_id=".into(),
     ]);
+    // nspawn also binds the host's os-release to /run/host/os-release. It
+    // makes that mount before the --bind-ro ones, so an empty file bound to
+    // the same path covers it; the mounts are locked in the guest's user
+    // namespace, so the guest can't unmount the empty file.
+    let os_release = image_directory.join("os-release");
+    empty_file(&os_release)?;
+    let os_release = os_release
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", os_release.display()))?;
+    nspawn_arguments.bind(
+        BindMode::ReadOnly,
+        os_release,
+        "/run/host/os-release",
+        "noidmap",
+    );
     let namespace = netns(profile, &mut helpers)?;
     nspawn_arguments.push(format!("--network-namespace-path={}", namespace.display()));
     let mut system_call_filter = profile.get("extraSystemCalls")?.to_owned();
@@ -2421,10 +2448,38 @@ pub fn reload(profile: &Profile, instance: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BindMode, NspawnArguments, clear_completed_reload_failure, instance_lock_at,
+        BindMode, NspawnArguments, clear_completed_reload_failure, empty_file, instance_lock_at,
         owner_id_mappings, uid_range_at,
     };
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+    };
+
+    #[test]
+    fn the_empty_file_is_new_and_never_follows_a_symlink() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("os-release");
+        empty_file(&path).unwrap();
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.len(), 0);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o444);
+        // Anything already there is refused, not reused.
+        assert!(empty_file(&path).is_err());
+        // A symlink is refused, and its target stays as it was.
+        let target = directory.path().join("target");
+        fs::write(&target, "ID=nixos\n").unwrap();
+        let link = directory.path().join("link");
+        symlink(&target, &link).unwrap();
+        assert!(empty_file(&link).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "ID=nixos\n");
+        // So is a directory.
+        let subdirectory = directory.path().join("directory");
+        fs::create_dir(&subdirectory).unwrap();
+        assert!(empty_file(&subdirectory).is_err());
+    }
 
     #[test]
     fn lifecycle_locks_use_one_protected_inode() {

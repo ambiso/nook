@@ -775,11 +775,15 @@ try:
         f"systemd-run --machine={check_machine} --quiet --wait --pipe "
         f"--service-type=exec {COREUTILS}/bin/cat /proc/1/environ"
     )
-    host_release = {
+    guest_init_variables = {
         name: value
         for name, _, value in (
             entry.partition("=") for entry in guest_init_environment.split("\0")
         )
+    }
+    host_release = {
+        name: value
+        for name, value in guest_init_variables.items()
         if name.startswith("container_host_")
     }
     assert {
@@ -789,6 +793,29 @@ try:
         "container_host_variant_id",
     } <= host_release.keys(), guest_init_environment
     assert all(value == "" for value in host_release.values()), host_release
+    # nspawn also binds the host's os-release to /run/host/os-release; an
+    # empty file covers it, and the guest can't unmount that.
+    machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/bash -elc "
+        + shlex.quote(
+            "test -f /run/host/os-release; test ! -s /run/host/os-release; "
+            "if umount /run/host/os-release; then exit 1; fi; "
+            "test ! -s /run/host/os-release"
+        )
+    )
+    # The bind is listed for the guest's generator like every other one. The
+    # guest's systemd ignores all mounts under /run/host (mount_point_ignore()
+    # in src/shared/mount-setup.c), so it has no active unit for this one and
+    # never tries to unmount it.
+    nspawn_mounts = guest_init_variables["NOOK_NSPAWN_MOUNTS"].split(":")
+    assert "/run/host/os-release" in nspawn_mounts, guest_init_environment
+    os_release_unit = machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/systemctl show "
+        "'run-host-os\\x2drelease.mount' -p LoadState -p ActiveState"
+    )
+    assert "ActiveState=inactive" in os_release_unit.splitlines(), os_release_unit
     machine.succeed("systemctl is-active --quiet sandbox-ualice-check@main.service")
 
     # Machined is socket-activated. Starting another sandbox after both units
