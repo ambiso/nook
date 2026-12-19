@@ -717,6 +717,7 @@ let
               remountProcfs
               nixBuildLogs
               dnsSearch
+              documentation
               ;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
@@ -1163,6 +1164,16 @@ let
           type = types.bool;
           default = false;
           description = "Broker untrusted-client access to the host Nix daemon.";
+        };
+        documentation = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Install the guest system's documentation: man pages with `man`,
+            info manuals with `info`, and the NixOS manual. Off by default,
+            which keeps application sandboxes smaller and their builds
+            shorter; turn it on where you work in a shell.
+          '';
         };
         nixBuildLogs = lib.mkOption {
           type = types.bool;

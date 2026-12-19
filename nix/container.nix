@@ -20,6 +20,7 @@
   nixBuildLogs,
   nixEnabled,
   dnsSearch,
+  documentation,
   launcher,
   devicePatterns,
   resourceLimits,
@@ -304,6 +305,10 @@ in
     mode = "0755";
   };
   virtualisation.podman.enable = podman;
+  documentation.enable = lib.mkDefault documentation;
+  # man-db follows documentation.man.enable, not documentation.enable: without
+  # this, man would stay installed with no pages to show.
+  documentation.man.enable = lib.mkDefault documentation;
   nix.settings.experimental-features = [
     "nix-command"
     "flakes"

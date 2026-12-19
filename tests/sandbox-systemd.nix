@@ -389,6 +389,7 @@ pkgs.testers.runNixOSTest {
         dnsSearch = [ "sandbox.test" ];
         startX = true;
         extraSystemCalls = [ "perf_event_open" ];
+        documentation = true;
         resourceLimits = {
           CORE = 0;
           MEMLOCK = "64M";
