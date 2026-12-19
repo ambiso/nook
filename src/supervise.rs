@@ -238,6 +238,9 @@ impl Drop for Helpers {
 // implementation changes unless a future migration deliberately says otherwise.
 // Host credentials/name are checked separately by check_running_identity.
 // Runtime Wayland sockets and allocated subordinate IDs belong to this lifetime.
+/// Profile flag: show the host's os-release to the guest, as nspawn does.
+const HOST_OS_RELEASE_FLAG: &str = "hostOsRelease";
+
 fn supervisor_identity(profile: &Profile) -> Result<String> {
     let mut supervisor_identity = String::new();
     let append = |identity: &mut String, key: &str, value: &str| {
@@ -287,6 +290,16 @@ fn supervisor_identity(profile: &Profile) -> Result<String> {
         &mut supervisor_identity,
         directory_completion::PROFILE_FLAG,
         if profile.flag(directory_completion::PROFILE_FLAG) {
+            "1"
+        } else {
+            "0"
+        },
+    );
+    // Set up only at start. A profile from before the option hides it.
+    append(
+        &mut supervisor_identity,
+        HOST_OS_RELEASE_FLAG,
+        if profile.flag(HOST_OS_RELEASE_FLAG) {
             "1"
         } else {
             "0"
@@ -370,6 +383,7 @@ mod reload_tests {
                 "inheritAppearance\t0\n",
                 "extraSystemCalls\tperf_event_open\n",
                 "directoryCompletion\t1\n",
+                "hostOsRelease\t1\n",
                 "supervisorContract\t1\n",
                 "supervisorExecutable\t/nix/store/test-nook/bin/.nook-root-wrapped\n",
             ),
@@ -1584,30 +1598,36 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         // anonymous copy, which Steam reports as Etc/Unknown.
         "--timezone=off".into(),
         "--resolv-conf=off".into(),
+    ]);
+    if !profile.flag(HOST_OS_RELEASE_FLAG) {
         // nspawn copies the host's os-release ID, VERSION_ID, BUILD_ID and
         // VARIANT_ID into the environment of the guest's PID 1, and has no
         // option to leave them out. A later --setenv wins, so these empty
         // values keep the host's distribution and build from the guest.
-        "--setenv=container_host_id=".into(),
-        "--setenv=container_host_version_id=".into(),
-        "--setenv=container_host_build_id=".into(),
-        "--setenv=container_host_variant_id=".into(),
-    ]);
-    // nspawn also binds the host's os-release to /run/host/os-release. It
-    // makes that mount before the --bind-ro ones, so an empty file bound to
-    // the same path covers it; the mounts are locked in the guest's user
-    // namespace, so the guest can't unmount the empty file.
-    let os_release = image_directory.join("os-release");
-    empty_file(&os_release)?;
-    let os_release = os_release
-        .to_str()
-        .ok_or_else(|| format!("{} is not UTF-8", os_release.display()))?;
-    nspawn_arguments.bind(
-        BindMode::ReadOnly,
-        os_release,
-        "/run/host/os-release",
-        "noidmap",
-    );
+        for name in [
+            "container_host_id",
+            "container_host_version_id",
+            "container_host_build_id",
+            "container_host_variant_id",
+        ] {
+            nspawn_arguments.push(format!("--setenv={name}="));
+        }
+        // nspawn also binds the host's os-release to /run/host/os-release. It
+        // makes that mount before the --bind-ro ones, so an empty file bound
+        // to the same path covers it; the mounts are locked in the guest's
+        // user namespace, so the guest can't unmount the empty file.
+        let os_release = image_directory.join("os-release");
+        empty_file(&os_release)?;
+        let os_release = os_release
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", os_release.display()))?;
+        nspawn_arguments.bind(
+            BindMode::ReadOnly,
+            os_release,
+            "/run/host/os-release",
+            "noidmap",
+        );
+    }
     let namespace = netns(profile, &mut helpers)?;
     nspawn_arguments.push(format!("--network-namespace-path={}", namespace.display()));
     let mut system_call_filter = profile.get("extraSystemCalls")?.to_owned();

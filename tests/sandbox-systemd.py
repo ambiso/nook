@@ -816,6 +816,39 @@ try:
         "'run-host-os\\x2drelease.mount' -p LoadState -p ActiveState"
     )
     assert "ActiveState=inactive" in os_release_unit.splitlines(), os_release_unit
+    # With hostOsRelease, the guest sees the host's os-release, as nspawn
+    # shows it: the file unchanged, and its four ID fields in the variables.
+    cli("launch fallback -- true")
+    fallback_machine = boot_machine("sandbox-ualice-fallback@main.service")
+
+    def in_fallback(command):
+        return machine.succeed(
+            f"systemd-run --machine={fallback_machine} --quiet --wait --pipe "
+            f"--service-type=exec {command}"
+        )
+
+    assert in_fallback(f"{COREUTILS}/bin/cat /run/host/os-release") == machine.succeed(
+        "cat /etc/os-release"
+    )
+    shown = {
+        name: value
+        for name, _, value in (
+            entry.partition("=")
+            for entry in in_fallback(f"{COREUTILS}/bin/cat /proc/1/environ").split("\0")
+        )
+        if name.startswith("container_host_")
+    }
+    # nspawn reads os-release as an environment file: quotes are removed.
+    host_fields = {
+        f"container_host_{name.lower()}": shlex.split(value)[0] if value else ""
+        for name, _, value in (
+            line.partition("=")
+            for line in machine.succeed("cat /etc/os-release").splitlines()
+        )
+        if name in ("ID", "VERSION_ID", "BUILD_ID", "VARIANT_ID")
+    }
+    assert host_fields and shown == host_fields, (shown, host_fields)
+    cli("stop fallback")
     machine.succeed("systemctl is-active --quiet sandbox-ualice-check@main.service")
 
     # Machined is socket-activated. Starting another sandbox after both units
