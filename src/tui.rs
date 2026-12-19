@@ -215,7 +215,15 @@ impl Columns {
         ))
     }
 
-    fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str, summary: bool) -> String {
+    fn stats(
+        &self,
+        ram: &str,
+        swap: &str,
+        uptime: &str,
+        cpu: &str,
+        summary: bool,
+        selected: bool,
+    ) -> String {
         let mut text = String::new();
         let mut append = |value: &str, symbol: &str| {
             use std::fmt::Write;
@@ -230,7 +238,8 @@ impl Columns {
             let _ = write!(text, " {:padding$}{prefix}{value}", "");
         };
         if self.stats_count >= 3 {
-            append(uptime, "↑ ");
+            // Some terminal fonts draw ↑ with the same stroke at both weights.
+            append(uptime, if selected { "⬆ " } else { "↑ " });
         }
         if self.stats_count >= 4 {
             append(cpu, "∑ ");
@@ -628,13 +637,13 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     "  {:<width$} {:<status_width$}{}{}",
                     "Sandbox",
                     "Status",
-                    columns.stats("RAM", "Swap", "Uptime", "CPU", false),
+                    columns.stats("RAM", "Swap", "Uptime", "CPU", false, false),
                     columns.directory_header(),
                     width = columns.name,
                 );
                 frame.render_widget(Line::styled(header, Style::new().add_modifier(Modifier::BOLD)), header_area);
 
-                let rows = visible.iter().zip(&summaries).map(|(row, summary)| {
+                let rows = visible.iter().zip(&summaries).enumerate().map(|(index, (row, summary))| {
                     let choice = &entries[row.entry];
                     let (status, usage) = match summary {
                         Some((status, totals)) => (status.clone(), totals),
@@ -652,6 +661,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                         &format_uptime(usage.uptime_seconds),
                         &cpu,
                         summary.is_some(),
+                        selected == Some(index),
                     );
                     let mut spans = vec![Span::raw(prefix)];
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
@@ -1245,7 +1255,7 @@ mod tests {
                 "  {:<7} {:<STATUS_WIDTH$}{}{}",
                 "dev",
                 "",
-                columns.stats("1", "2", "3", "4", false),
+                columns.stats("1", "2", "3", "4", false, false),
                 columns.directory(directories[0].as_deref()).unwrap(),
             );
             assert_eq!(row.width(), 65 + 2 + 16, "{width}");
@@ -1257,15 +1267,19 @@ mod tests {
     fn summary_symbols_align_with_unmarked_values_and_skip_missing_samples() {
         let columns = Columns::fit(100, &[], &[], &[], &[], 14, true);
         assert_eq!(
-            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true),
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true, true),
+            "    ⬆ 24m 17s       ∑ 6.7% ∑ 1023.9 MiB        ∑ 0 B"
+        );
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true, false),
             "    ↑ 24m 17s       ∑ 6.7% ∑ 1023.9 MiB        ∑ 0 B"
         );
         assert_eq!(
-            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", false),
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", false, true),
             "      24m 17s         6.7%   1023.9 MiB          0 B"
         );
         assert_eq!(
-            columns.stats("—", "—", "—", "—", true),
+            columns.stats("—", "—", "—", "—", true, true),
             "            —".repeat(4)
         );
     }
