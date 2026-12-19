@@ -3,6 +3,7 @@ import re
 import shlex
 import textwrap
 import time
+from datetime import timedelta
 
 machine.start()
 machine.wait_for_unit("multi-user.target")
@@ -106,6 +107,87 @@ def cli(args):
 def inside(script, options=""):
     command = " -- bash -euc " + shlex.quote(textwrap.dedent(script))
     return cli("launch check " + options + command)
+
+
+def screen(output, rows=24, columns=100):
+    """Replay cursor moves and text so diffed redraws read as the screen, as
+    tests/tui-smoke.py does: a redraw writes only the cells that changed."""
+    grid = [[" "] * columns for _ in range(rows)]
+    row = column = 0
+    for match in re.finditer(
+        r"\x1b\[([0-9;?]*)([A-Za-z])|\x1b[^\[]|([^\x1b])", output
+    ):
+        parameters, final, character = match.groups()
+        if final == "H":
+            values = [int(value or 1) for value in parameters.split(";")] + [1, 1]
+            row, column = values[0] - 1, values[1] - 1
+        elif final == "J" and parameters == "2":
+            grid = [[" "] * columns for _ in range(rows)]
+        elif character == "\n":
+            row += 1
+        elif character == "\r":
+            column = 0
+        elif character is not None and 0 <= row < rows and 0 <= column < columns:
+            grid[row][column] = character
+            column += 1
+    return "\n".join("".join(line) for line in grid)
+
+
+class Terminal:
+    """A command in a 24x100 terminal, as the owner. Keys go in through a
+    FIFO, so each step can wait for what the previous one put on screen."""
+
+    def __init__(self, command, log, timeout=60):
+        self.log = log
+        self.keys = log + ".keys"
+        machine.succeed(
+            f"rm -f {log} {log}.rc {self.keys} {self.keys}.pid; "
+            f"mkfifo -m 0644 {self.keys}; "
+            # Hold the FIFO open: the end of one send is not the end of input.
+            f"{{ sleep infinity > {self.keys} 2>/dev/null & echo $! > {self.keys}.pid; }}; "
+            "{ "
+            + as_owner(
+                f"TERM=xterm-256color timeout {timeout} script --quiet --flush --return "
+                "--command "
+                + shlex.quote(f"stty rows 24 cols 100; {command}")
+                + f" {log}"
+            )
+            + f" < {self.keys}; echo $? > {log}.rc; }} > /dev/null 2>&1 &"
+        )
+
+    def output(self):
+        return base64.b64decode(
+            machine.succeed(f"base64 -w0 {self.log} 2>/dev/null || true")
+        )
+
+    def screen(self):
+        return screen(self.output().decode(errors="replace"))
+
+    def wait(self, text, timeout=60):
+        """Wait until the screen shows text."""
+        deadline = time.monotonic() + timeout
+        while text not in (shown := self.screen()):
+            assert time.monotonic() < deadline, f"{text!r} not on screen:\n{shown}"
+            time.sleep(0.1)
+
+    def wait_output(self, data, timeout=60):
+        """Wait until the output holds data, such as an escape sequence."""
+        deadline = time.monotonic() + timeout
+        while data not in self.output():
+            assert time.monotonic() < deadline, f"{data!r} not in {self.log}"
+            time.sleep(0.1)
+
+    def send(self, keys):
+        """Type keys, given as a printf format."""
+        machine.succeed(f"printf {shlex.quote(keys)} > {self.keys}")
+
+    def close(self):
+        """Wait for the command to exit; return its exit status."""
+        machine.wait_until_succeeds(
+            f"test -s {self.log}.rc", timeout=timedelta(seconds=120)
+        )
+        machine.succeed(f"kill $(cat {self.keys}.pid)")
+        return int(machine.succeed(f"cat {self.log}.rc"))
 
 
 def boot_machine(unit):
@@ -1120,14 +1202,10 @@ for desktop_id, query in [
     inside("test ! -e /.flatpak-info")
 
     # Exercise the actual TUI in a pseudo-terminal and quit without launching.
-    machine.succeed(
-        "(sleep 1; printf q) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 10 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk' /tmp/sandbox-tui.log"
-        )
-    )
-    machine.succeed("grep -q Nook /tmp/sandbox-tui.log")
+    tui = Terminal("nk", "/tmp/sandbox-tui.log", timeout=10)
+    tui.wait("Nook")
+    tui.send("q")
+    assert tui.close() == 0
 
     # Create a named instance through the real TUI, then leave its shell. The
     # home and service must outlive the terminal, and remain selectable stopped.
@@ -1135,33 +1213,31 @@ for desktop_id, query in [
         "mkdir -p /tmp/sandbox-tui-profiles; "
         "ln -s /etc/sandbox/profiles/ualice/check /tmp/sandbox-tui-profiles/check"
     )
-    machine.succeed(
-        "(sleep 1; printf 'nfrom-tui\\r'; sleep 2; "
-        "printf 'touch ~/tui-created; exit\\r'; "
-        "for tui_attempt in $(seq 1 200); do "
-        "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created "
-        "&& break; sleep 0.1; done) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 60 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
-            "/tmp/sandbox-tui-create.log"
-        )
-    )
+    tui = Terminal("nk --profiles /tmp/sandbox-tui-profiles", "/tmp/sandbox-tui-create.log")
+    tui.wait("Nook")
+    tui.send("nfrom-tui\\r")
+    # nk clears its starting report right before it hands the terminal over.
+    tui.wait_output(b"state=clear:id=nook/check/n-from-tui")
+    tui.send("touch ~/tui-created; exit\\r")
+    assert tui.close() == 0
     machine.succeed(
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
     assert "check\tn-from-tui\trunning" in cli("list")
     # Tab in the entry-directory prompt completes a guest path by asking the
     # running guest: only /etc starts with "et" in the guest root.
-    machine.succeed(
-        "(sleep 1; printf '/from-tui\\r'; sleep 1; printf c; sleep 1; "
-        "printf '\\025/et\\t'; sleep 5; printf '\\r'; sleep 1; printf q) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 60 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
-            "/tmp/sandbox-tui-entry-directory.log"
-        )
+    tui = Terminal(
+        "nk --profiles /tmp/sandbox-tui-profiles", "/tmp/sandbox-tui-entry-directory.log"
     )
+    tui.wait("Nook")
+    tui.send("/from-tui\\rc")
+    tui.wait("Entry directory · check/n-from-tui")
+    # Ctrl+U clears the field; the input shows /etc/ once the guest answered.
+    tui.send("\\025/et\\t")
+    tui.wait("Directory: /etc/_")
+    # Saving is synchronous: q reaches the selector after it.
+    tui.send("\\rq")
+    assert tui.close() == 0
     assert (
         machine.succeed(
             "cat /home/alice/.sandbox/check/instances/n-from-tui/entry-directory"
