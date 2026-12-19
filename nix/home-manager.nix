@@ -481,10 +481,14 @@ let
       # Home Manager activation no longer has a recovery command: the guest's
       # own home-manager service re-runs on the next switch, and colliding
       # files fail activation (fail closed) until resolved by hand.
+      # `nix log` also looks for logs in every substituter, which --offline
+      # does not prevent: without network, each one costs seconds of retries.
+      # Logs of the host's builds are in the local store.
       nixLog = pkgs.writeShellScriptBin "nix-log" ''
         exec ${pkgs.nix}/bin/nix \
           --extra-experimental-features 'nix-command read-only-local-store' \
           --offline \
+          --option substituters "" \
           log --store 'local?read-only=true' "$@"
       '';
       entry = pkgs.writeShellScript "sandbox-command-${name}" ''
