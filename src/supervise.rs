@@ -774,28 +774,63 @@ fn owner_id_mappings(owner: u32, guest: u32, offset: u32) -> Result<[(u32, u32, 
     ])
 }
 
-// The guest targets of the mounts nspawn makes from these arguments: the
-// destination of every `--bind=SRC[:DST[:OPTS]]` and `--bind-ro=…` (the
-// path alone mounts it at the same path) and every `--tmpfs=PATH[:OPTS]`.
-// The supervisor passes these options only in the `--option=value` form,
-// and every path in them is fixed or refused with ':' by safe_mount, so
-// ':' only ever separates their fields.
-fn nspawn_mount_targets(arguments: &[String]) -> Vec<&str> {
-    arguments
-        .iter()
-        .filter_map(|argument| {
-            if let Some(value) = argument
-                .strip_prefix("--bind=")
-                .or_else(|| argument.strip_prefix("--bind-ro="))
-            {
-                let mut fields = value.split(':');
-                let source = fields.next()?;
-                Some(fields.next().unwrap_or(source))
-            } else {
-                argument.strip_prefix("--tmpfs=")?.split(':').next()
-            }
-        })
-        .collect()
+// The arguments for systemd-nspawn. Add its mounts only with bind() and
+// tmpfs(), never as raw arguments: they also record each mount's guest
+// path, so mount_targets lists every mount nspawn makes from them. nspawn
+// splits these options at ':', and every path in them is fixed or refused
+// with ':' by safe_mount.
+#[derive(Default)]
+struct NspawnArguments {
+    arguments: Vec<String>,
+    mount_targets: Vec<String>,
+}
+
+impl NspawnArguments {
+    fn push(&mut self, argument: impl Into<String>) {
+        self.arguments.push(argument.into());
+    }
+
+    fn extend(&mut self, arguments: impl IntoIterator<Item = String>) {
+        self.arguments.extend(arguments);
+    }
+
+    // `--bind=SOURCE:TARGET:OPTIONS` or `--bind-ro=SOURCE:TARGET:OPTIONS`.
+    fn bind(&mut self, mode: BindMode, source: &str, target: &str, options: &str) {
+        let flag = match mode {
+            BindMode::ReadWrite => "--bind",
+            BindMode::ReadOnly => "--bind-ro",
+        };
+        self.push(format!("{flag}={source}:{target}:{options}"));
+        self.mount_targets.push(target.into());
+    }
+
+    // `--tmpfs=PATH:OPTIONS`.
+    fn tmpfs(&mut self, path: &str, options: &str) {
+        self.push(format!("--tmpfs={path}:{options}"));
+        self.mount_targets.push(path.into());
+    }
+}
+
+// How nspawn binds a staged mount: `--bind` or `--bind-ro`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindMode {
+    ReadWrite,
+    ReadOnly,
+}
+
+// The bind for a profile mount's mode. Device nodes are bound read-write.
+// device-pattern and device-rule mounts are staged as a "device" clone,
+// never bound themselves, so they are refused here.
+impl std::str::FromStr for BindMode {
+    type Err = String;
+
+    fn from_str(mode: &str) -> std::result::Result<Self, Self::Err> {
+        match mode {
+            "rw" | "device" => Ok(Self::ReadWrite),
+            "ro" => Ok(Self::ReadOnly),
+            _ => Err(format!("mount mode {mode:?} cannot be bound by nspawn")),
+        }
+    }
 }
 
 fn stage_mount(
@@ -804,9 +839,10 @@ fn stage_mount(
     stage: &Path,
     index: usize,
     bind: &Mount,
-    nspawn_arguments: &mut Vec<String>,
+    nspawn_arguments: &mut NspawnArguments,
     uid_offset: u32,
 ) -> Result<()> {
+    let mode: BindMode = bind.mode.parse()?;
     safe_mount("/checked-source", &bind.target)?;
     let file = pin_mount_source(profile, &bind.source, bind.mode == "rw")?;
     let canonical = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
@@ -858,16 +894,10 @@ fn stage_mount(
                 .arg(&pinned),
         )?;
     }
-    let flag = if bind.mode != "ro" {
-        "--bind"
-    } else {
-        "--bind-ro"
-    };
-    nspawn_arguments.push(format!(
-        "{flag}={}:{}:noidmap",
-        pinned.display(),
-        bind.target
-    ));
+    let pinned = pinned
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", pinned.display()))?;
+    nspawn_arguments.bind(mode, pinned, &bind.target, "noidmap");
     Ok(())
 }
 
@@ -1519,7 +1549,8 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         latches: vec![],
         cleanup: vec![],
     };
-    let mut nspawn_arguments = vec![
+    let mut nspawn_arguments = NspawnArguments::default();
+    nspawn_arguments.extend([
         "--quiet".into(),
         "--keep-unit".into(),
         "--register=yes".into(),
@@ -1532,14 +1563,16 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         format!("--directory={}", root.display()),
         format!("--private-users={uid_offset}:262144"),
         "--private-users-ownership=map".into(),
-        "--bind-ro=/nix/store:/nix/store:noidmap".into(),
-        "--tmpfs=/tmp:mode=1777".into(),
+    ]);
+    nspawn_arguments.bind(BindMode::ReadOnly, "/nix/store", "/nix/store", "noidmap");
+    nspawn_arguments.tmpfs("/tmp", "mode=1777");
+    nspawn_arguments.extend([
         // The guest NixOS closure declares the host's IANA timezone. Keep its
         // identifiable /etc/localtime symlink instead of replacing it with an
         // anonymous copy, which Steam reports as Etc/Unknown.
         "--timezone=off".into(),
         "--resolv-conf=off".into(),
-    ];
+    ]);
     let namespace = netns(profile, &mut helpers)?;
     nspawn_arguments.push(format!("--network-namespace-path={}", namespace.display()));
     let mut system_call_filter = profile.get("extraSystemCalls")?.to_owned();
@@ -1628,11 +1661,10 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         });
         // This mount is prepared privately by root and already presents the
         // guest's shifted IDs. It must not be mapped a second time.
-        nspawn_arguments.push(format!(
-            "--bind={}:{}:noidmap",
-            documents.display(),
-            "/run/host/doc"
-        ));
+        let documents = documents
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", documents.display()))?;
+        nspawn_arguments.bind(BindMode::ReadWrite, documents, "/run/host/doc", "noidmap");
         if profile.flag("hostSessionBus") {
             mounts.push(Mount {
                 mode: "rw".into(),
@@ -1878,9 +1910,9 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     // mounts to the namespace teardown instead of failing to unmount each
     // at stop. The system manager doesn't pass its own environment to the
     // services it starts.
-    let mount_targets = nspawn_mount_targets(&nspawn_arguments).join(":");
+    let mount_targets = nspawn_arguments.mount_targets.join(":");
     nspawn_arguments.push(format!("--setenv=NOOK_NSPAWN_MOUNTS={mount_targets}"));
-    nspawn_arguments.push(profile.get("init")?.into());
+    nspawn_arguments.push(profile.get("init")?);
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
@@ -1895,7 +1927,7 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     fs::set_permissions(&notification_path, fs::Permissions::from_mode(0o600))?;
     let mut nspawn = Command::new("systemd-nspawn");
     nspawn
-        .args(&nspawn_arguments)
+        .args(&nspawn_arguments.arguments)
         .env("NOTIFY_SOCKET", &notification_path);
     let mut child = nspawn.spawn()?;
     // sandbox-ready's own start budget covers the folded Home Manager
@@ -2381,8 +2413,8 @@ pub fn reload(profile: &Profile, instance: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_completed_reload_failure, instance_lock_at, nspawn_mount_targets, owner_id_mappings,
-        uid_range_at,
+        BindMode, NspawnArguments, clear_completed_reload_failure, instance_lock_at,
+        owner_id_mappings, uid_range_at,
     };
     use std::{fs, path::Path};
 
@@ -2458,40 +2490,46 @@ mod tests {
     }
 
     #[test]
-    fn nspawn_mount_targets_are_the_guest_side_of_binds_and_tmpfs() {
-        let arguments: Vec<String> = [
-            "--quiet",
-            "--machine=dev",
-            "--directory=/run/nook/root",
-            "--private-users=1073741824:262144",
-            "--bind-ro=/nix/store:/nix/store:noidmap",
-            "--tmpfs=/tmp:mode=1777",
-            "--tmpfs=/scratch",
-            "--bind=/run/nook/stage/0:/home/alice/Projects:noidmap",
-            "--bind=/run/nook/stage/1:/home/alice/file.txt",
-            "--bind=/srv/same",
-            "--bind-ro=/run/nook/stage/2:/etc/extra:rbind",
-            "--network-namespace-path=/run/netns/dev",
-            "--system-call-filter=@memlock",
-            "--setenv=NOOK_X=--bind=/not:/a/mount",
-            "--bindery=/not:/a/mount",
-            "/nix/store/0000-system/init",
-        ]
-        .map(String::from)
-        .into();
+    fn nspawn_arguments_record_the_guest_side_of_binds_and_tmpfs() {
+        let mut arguments = NspawnArguments::default();
+        arguments.push("--quiet");
+        arguments.bind(BindMode::ReadOnly, "/nix/store", "/nix/store", "noidmap");
+        arguments.tmpfs("/tmp", "mode=1777");
+        arguments.bind(
+            BindMode::ReadWrite,
+            "/run/nook/stage/0",
+            "/home/alice/Projects",
+            "noidmap",
+        );
+        arguments.push("--setenv=NOOK_X=--bind=/not:/a/mount");
         assert_eq!(
-            nspawn_mount_targets(&arguments),
+            arguments.arguments,
             [
-                "/nix/store",
-                "/tmp",
-                "/scratch",
-                "/home/alice/Projects",
-                "/home/alice/file.txt",
-                "/srv/same",
-                "/etc/extra",
+                "--quiet",
+                "--bind-ro=/nix/store:/nix/store:noidmap",
+                "--tmpfs=/tmp:mode=1777",
+                "--bind=/run/nook/stage/0:/home/alice/Projects:noidmap",
+                "--setenv=NOOK_X=--bind=/not:/a/mount",
             ]
         );
-        assert!(nspawn_mount_targets(&[]).is_empty());
+        assert_eq!(
+            arguments.mount_targets,
+            ["/nix/store", "/tmp", "/home/alice/Projects"]
+        );
+        assert!(NspawnArguments::default().mount_targets.is_empty());
+    }
+
+    #[test]
+    fn mount_modes_parse_into_the_bind_nspawn_makes() {
+        assert_eq!("ro".parse(), Ok(BindMode::ReadOnly));
+        assert_eq!("rw".parse(), Ok(BindMode::ReadWrite));
+        assert_eq!("device".parse(), Ok(BindMode::ReadWrite));
+        for mode in ["device-pattern", "device-rule", "", "RO", "ro "] {
+            assert_eq!(
+                mode.parse::<BindMode>(),
+                Err(format!("mount mode {mode:?} cannot be bound by nspawn"))
+            );
+        }
     }
 
     #[test]
