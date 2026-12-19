@@ -108,6 +108,38 @@ in
   // lib.mapAttrs' (
     limit: value: lib.nameValuePair "DefaultLimit${limit}" (lib.mkDefault value)
   ) resourceLimits;
+  # nspawn makes the binds and tmpfs mounts before it clones the guest into
+  # its own user namespace, so the kernel locks them there: the guest can't
+  # unmount them, and they go away with the container's mount namespace.
+  # systemd still gives the mount units it synthesizes for them the default
+  # Conflicts=/Before=umount.target, tries to unmount each at shutdown and
+  # logs "[FAILED] Failed unmounting …" for every one into the host journal.
+  # Mark exactly those mounts as not managed by the guest's systemd, like
+  # its own "extrinsic" mounts (/, /etc, API file systems). The supervisor
+  # derives their targets from its nspawn arguments and passes them to the
+  # guest's init as NOOK_NSPAWN_MOUNTS, ':'-separated (nook refuses ':' in
+  # mount paths). The system manager starts generators with a clean
+  # environment, so read it from PID 1's, which reloads and re-executions
+  # keep. Reading mountinfo instead would also catch mounts the guest makes
+  # itself (/run/user/N, podman's) whenever a configuration switch reloads
+  # the manager; those keep their defaults here. Without the variable (an
+  # older supervisor), nothing is marked.
+  systemd.generators.nook-nspawn-mounts = pkgs.writeShellScript "nook-nspawn-mounts" ''
+    set -u
+    mounts=
+    while IFS= read -r -d "" assignment; do
+      case $assignment in
+        NOOK_NSPAWN_MOUNTS=*) mounts=''${assignment#NOOK_NSPAWN_MOUNTS=} ;;
+      esac
+    done </proc/1/environ
+    IFS=: read -r -a targets <<<"$mounts"
+    for target in "''${targets[@]}"; do
+      [ -n "$target" ] || continue
+      unit=$(${config.systemd.package}/bin/systemd-escape --path --suffix=mount -- "$target") || continue
+      ${pkgs.coreutils}/bin/mkdir -p "$1/$unit.d"
+      printf '[Unit]\nDefaultDependencies=no\n' >"$1/$unit.d/50-nook-nspawn-mount.conf"
+    done
+  '';
   # OpenSSH validates included configuration ownership. Copy its system files
   # into the guest instead of including nobody-owned paths from the public,
   # untranslated store mount.

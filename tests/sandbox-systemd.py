@@ -748,7 +748,24 @@ try:
         "--service-type=exec /run/current-system/sw/bin/bash -lc "
         + shlex.quote(
             'test "$(id -u)" = 0; test -z "${NOOK_TEST_HOME_ENV:-}"; '
-            'test -z "${DBUS_SESSION_BUS_ADDRESS:-}"; test -n "$NOOK_TEST_NIXOS_ENV"'
+            'test -z "${DBUS_SESSION_BUS_ADDRESS:-}"; test -n "$NOOK_TEST_NIXOS_ENV"; '
+            'test -z "${NOOK_NSPAWN_MOUNTS:-}"'
+        )
+    )
+    # Only nspawn's own mounts are left to the namespace teardown, also after
+    # a reload of the guest's system manager (as a live switch does). A mount
+    # the guest makes itself keeps its orderly unmount at stop.
+    machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/bash -elc "
+        + shlex.quote(
+            "mkdir -p /run/guestmount; mount -t tmpfs guestmount /run/guestmount; "
+            "systemctl daemon-reload; "
+            "default() { systemctl show \"$1\" -p DefaultDependencies --value; }; "
+            'test "$(default run-guestmount.mount)" = yes; '
+            'test "$(default shared.mount)" = no; '
+            'test "$(default tmp.mount)" = no; '
+            "umount /run/guestmount"
         )
     )
     machine.succeed("systemctl is-active --quiet sandbox-ualice-check@main.service")
@@ -1545,3 +1562,11 @@ for desktop_id, query in [
 except Exception:
     machine.execute("journalctl -b --no-pager -u sandbox-ualice-check@main.service")
     raise
+
+with subtest("sandbox shutdown leaves nspawn's mounts to the namespace teardown"):
+    # Every sandbox above has stopped at least once. The guest can't unmount
+    # the locked binds and tmpfs mounts nspawn made, so it must not try.
+    failed = machine.succeed(
+        "journalctl -b --no-pager | grep -F 'Failed unmounting' || true"
+    )
+    assert failed == "", failed

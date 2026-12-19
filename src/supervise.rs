@@ -774,6 +774,30 @@ fn owner_id_mappings(owner: u32, guest: u32, offset: u32) -> Result<[(u32, u32, 
     ])
 }
 
+// The guest targets of the mounts nspawn makes from these arguments: the
+// destination of every `--bind=SRC[:DST[:OPTS]]` and `--bind-ro=…` (the
+// path alone mounts it at the same path) and every `--tmpfs=PATH[:OPTS]`.
+// The supervisor passes these options only in the `--option=value` form,
+// and every path in them is fixed or refused with ':' by safe_mount, so
+// ':' only ever separates their fields.
+fn nspawn_mount_targets(arguments: &[String]) -> Vec<&str> {
+    arguments
+        .iter()
+        .filter_map(|argument| {
+            if let Some(value) = argument
+                .strip_prefix("--bind=")
+                .or_else(|| argument.strip_prefix("--bind-ro="))
+            {
+                let mut fields = value.split(':');
+                let source = fields.next()?;
+                Some(fields.next().unwrap_or(source))
+            } else {
+                argument.strip_prefix("--tmpfs=")?.split(':').next()
+            }
+        })
+        .collect()
+}
+
 fn stage_mount(
     profile: &Profile,
     root: &Path,
@@ -1847,6 +1871,15 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
             })?;
         }
     }
+    // nspawn makes these mounts before it clones the guest into its user
+    // namespace, so they are locked there and the guest can't unmount them.
+    // Tell the guest's init which ones they are: a generator in the guest
+    // (nix/container.nix) reads this from /proc/1/environ and leaves those
+    // mounts to the namespace teardown instead of failing to unmount each
+    // at stop. The system manager doesn't pass its own environment to the
+    // services it starts.
+    let mount_targets = nspawn_mount_targets(&nspawn_arguments).join(":");
+    nspawn_arguments.push(format!("--setenv=NOOK_NSPAWN_MOUNTS={mount_targets}"));
     nspawn_arguments.push(profile.get("init")?.into());
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
@@ -2348,7 +2381,8 @@ pub fn reload(profile: &Profile, instance: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_completed_reload_failure, instance_lock_at, owner_id_mappings, uid_range_at,
+        clear_completed_reload_failure, instance_lock_at, nspawn_mount_targets, owner_id_mappings,
+        uid_range_at,
     };
     use std::{fs, path::Path};
 
@@ -2421,6 +2455,43 @@ mod tests {
         create_mountpoint_beneath(&directory, Path::new("existing"), true, false).unwrap();
         assert!(create_mountpoint_beneath(&directory, Path::new("missing"), true, false).is_err());
         assert!(!root.path().join("missing").exists());
+    }
+
+    #[test]
+    fn nspawn_mount_targets_are_the_guest_side_of_binds_and_tmpfs() {
+        let arguments: Vec<String> = [
+            "--quiet",
+            "--machine=dev",
+            "--directory=/run/nook/root",
+            "--private-users=1073741824:262144",
+            "--bind-ro=/nix/store:/nix/store:noidmap",
+            "--tmpfs=/tmp:mode=1777",
+            "--tmpfs=/scratch",
+            "--bind=/run/nook/stage/0:/home/alice/Projects:noidmap",
+            "--bind=/run/nook/stage/1:/home/alice/file.txt",
+            "--bind=/srv/same",
+            "--bind-ro=/run/nook/stage/2:/etc/extra:rbind",
+            "--network-namespace-path=/run/netns/dev",
+            "--system-call-filter=@memlock",
+            "--setenv=NOOK_X=--bind=/not:/a/mount",
+            "--bindery=/not:/a/mount",
+            "/nix/store/0000-system/init",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(
+            nspawn_mount_targets(&arguments),
+            [
+                "/nix/store",
+                "/tmp",
+                "/scratch",
+                "/home/alice/Projects",
+                "/home/alice/file.txt",
+                "/srv/same",
+                "/etc/extra",
+            ]
+        );
+        assert!(nspawn_mount_targets(&[]).is_empty());
     }
 
     #[test]
