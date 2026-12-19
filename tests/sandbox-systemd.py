@@ -768,6 +768,27 @@ try:
             "umount /run/guestmount"
         )
     )
+    # nspawn puts the host's os-release fields into the environment of the
+    # guest's PID 1 as container_host_*; every one of them, including any a
+    # later nspawn adds, must be empty.
+    guest_init_environment = machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        f"--service-type=exec {COREUTILS}/bin/cat /proc/1/environ"
+    )
+    host_release = {
+        name: value
+        for name, _, value in (
+            entry.partition("=") for entry in guest_init_environment.split("\0")
+        )
+        if name.startswith("container_host_")
+    }
+    assert {
+        "container_host_id",
+        "container_host_version_id",
+        "container_host_build_id",
+        "container_host_variant_id",
+    } <= host_release.keys(), guest_init_environment
+    assert all(value == "" for value in host_release.values()), host_release
     machine.succeed("systemctl is-active --quiet sandbox-ualice-check@main.service")
 
     # Machined is socket-activated. Starting another sandbox after both units

@@ -1572,6 +1572,14 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         // anonymous copy, which Steam reports as Etc/Unknown.
         "--timezone=off".into(),
         "--resolv-conf=off".into(),
+        // nspawn copies the host's os-release ID, VERSION_ID, BUILD_ID and
+        // VARIANT_ID into the environment of the guest's PID 1, and has no
+        // option to leave them out. A later --setenv wins, so these empty
+        // values keep the host's distribution and build from the guest.
+        "--setenv=container_host_id=".into(),
+        "--setenv=container_host_version_id=".into(),
+        "--setenv=container_host_build_id=".into(),
+        "--setenv=container_host_variant_id=".into(),
     ]);
     let namespace = netns(profile, &mut helpers)?;
     nspawn_arguments.push(format!("--network-namespace-path={}", namespace.display()));
