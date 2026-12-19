@@ -133,6 +133,7 @@ fn group_summary(entries: &[Choice], usage: &[Usage]) -> (Span<'static>, Usage) 
 
 struct Columns {
     name: usize,
+    stat_width: usize,
     stats_count: usize,
     /// Cells for the entry directory, `None` while the column is hidden.
     directory: Option<usize>,
@@ -152,6 +153,7 @@ impl Columns {
         visible: &[VisibleRow<'_>],
         directories: &[Option<String>],
         status_width: usize,
+        has_summaries: bool,
     ) -> Self {
         let name = entries
             .iter()
@@ -174,13 +176,15 @@ impl Columns {
         let base_width = 2 + name + 1 + status_width;
         // Count only the stats `stats` shows, so the rest is left to the
         // directory: RAM and swap come as a pair, and there are four at most.
-        let stats_count = match width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH) {
+        let stat_width = Self::STAT_WIDTH + if has_summaries { 2 } else { 0 };
+        let stats_count = match width.saturating_sub(base_width) / (1 + stat_width) {
             0 | 1 => 0,
             fitting => fitting.min(Self::STATS),
         };
-        let used = base_width + stats_count * (1 + Self::STAT_WIDTH) + Self::DIRECTORY_GAP.len();
+        let used = base_width + stats_count * (1 + stat_width) + Self::DIRECTORY_GAP.len();
         Self {
             name,
+            stat_width,
             stats_count,
             directory: Self::directory_width(width.saturating_sub(used), directories),
         }
@@ -211,21 +215,29 @@ impl Columns {
         ))
     }
 
-    fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str) -> String {
+    fn stats(&self, ram: &str, swap: &str, uptime: &str, cpu: &str, summary: bool) -> String {
         let mut text = String::new();
-        let mut append = |value| {
+        let mut append = |value: &str, symbol: &str| {
             use std::fmt::Write;
-            let _ = write!(text, " {value:>width$}", width = Self::STAT_WIDTH);
+            let prefix = if summary && value != "—" {
+                symbol
+            } else {
+                ""
+            };
+            let padding = self
+                .stat_width
+                .saturating_sub(prefix.width() + value.width());
+            let _ = write!(text, " {:padding$}{prefix}{value}", "");
         };
         if self.stats_count >= 3 {
-            append(uptime);
+            append(uptime, "↑ ");
         }
         if self.stats_count >= 4 {
-            append(cpu);
+            append(cpu, "∑ ");
         }
         if self.stats_count >= 2 {
-            append(ram);
-            append(swap);
+            append(ram, "∑ ");
+            append(swap, "∑ ");
         }
         text
     }
@@ -610,12 +622,13 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     &visible,
                     &directories,
                     status_width,
+                    summaries.iter().any(Option::is_some),
                 );
                 let header = format!(
                     "  {:<width$} {:<status_width$}{}{}",
                     "Sandbox",
                     "Status",
-                    columns.stats("RAM", "Swap", "Uptime", "CPU"),
+                    columns.stats("RAM", "Swap", "Uptime", "CPU", false),
                     columns.directory_header(),
                     width = columns.name,
                 );
@@ -638,6 +651,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                         &format_bytes(usage.swap_bytes),
                         &format_uptime(usage.uptime_seconds),
                         &cpu,
+                        summary.is_some(),
                     );
                     let mut spans = vec![Span::raw(prefix)];
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
@@ -1217,18 +1231,43 @@ mod tests {
         // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
         // however many more stats would fit in it.
         for width in [65 + 2 + 16, 120, 300] {
-            let columns = Columns::fit(width, &profiles, &entries, &[], &directories, STATUS_WIDTH);
+            let columns = Columns::fit(
+                width,
+                &profiles,
+                &entries,
+                &[],
+                &directories,
+                STATUS_WIDTH,
+                false,
+            );
             assert_eq!(columns.stats_count, 4, "{width}");
             let row = format!(
                 "  {:<7} {:<STATUS_WIDTH$}{}{}",
                 "dev",
                 "",
-                columns.stats("1", "2", "3", "4"),
+                columns.stats("1", "2", "3", "4", false),
                 columns.directory(directories[0].as_deref()).unwrap(),
             );
             assert_eq!(row.width(), 65 + 2 + 16, "{width}");
             assert!(row.ends_with("  ~/infrastructure"), "{width}");
         }
+    }
+
+    #[test]
+    fn summary_symbols_align_with_unmarked_values_and_skip_missing_samples() {
+        let columns = Columns::fit(100, &[], &[], &[], &[], 14, true);
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", true),
+            "    ↑ 24m 17s       ∑ 6.7% ∑ 1023.9 MiB        ∑ 0 B"
+        );
+        assert_eq!(
+            columns.stats("1023.9 MiB", "0 B", "24m 17s", "6.7%", false),
+            "      24m 17s         6.7%   1023.9 MiB          0 B"
+        );
+        assert_eq!(
+            columns.stats("—", "—", "—", "—", true),
+            "            —".repeat(4)
+        );
     }
 
     #[test]
@@ -1294,6 +1333,7 @@ mod tests {
         assert_eq!(Columns::directory_width(16, &directories), Some(16));
         let columns = Columns {
             name: 0,
+            stat_width: Columns::STAT_WIDTH,
             stats_count: 0,
             directory: Some(10),
         };

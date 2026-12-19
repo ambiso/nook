@@ -619,8 +619,9 @@ all profiles if any children are visible, otherwise it expands them all.
 Search temporarily shows matching children and disables folding until cleared.
 
 A collapsed group counts the main instance and its children. **● 2/5 running**
-means two of five are running. CPU, RAM and swap show totals for the running
-instances. Uptime shows the longest current uptime. A missing measurement
+means two of five are running. **∑** marks CPU, RAM and swap totals for the
+running instances. **↑** marks the longest current uptime. Both markers
+appear even when only one instance is running. A missing measurement
 leaves that metric blank (—). Actions still target the main instance.
 
 By default, leaving a shell launched from the selector exits `nk` with the
