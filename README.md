@@ -614,6 +614,10 @@ Each profile row represents its main instance. Named and ephemeral instances
 appear beneath it. When a search matches only a child, its profile stays visible
 for context and the cursor moves among the matches.
 
+**←** collapses the selected profile, even from a child, and **→** expands it. **Space** collapses
+all profiles if any children are visible, otherwise it expands them all.
+Search temporarily shows matching children and disables folding until cleared.
+
 By default, leaving a shell launched from the selector exits `nk` with the
 shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
 and prints the result below the shell output. A successful exit appears in

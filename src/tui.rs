@@ -384,6 +384,45 @@ fn visible_rows<'a>(
     rows
 }
 
+fn fold_rows(rows: &mut Vec<VisibleRow<'_>>, entries: &[Choice], collapsed: &[bool]) {
+    rows.retain_mut(|row| {
+        let entry = &entries[row.entry];
+        if !collapsed[entry.profile] {
+            return true;
+        }
+        if row.branch != Branch::Profile {
+            return false;
+        }
+        if entries
+            .get(row.entry + 1)
+            .is_some_and(|next| next.profile == entry.profile)
+        {
+            row.label = Cow::Owned(format!("▸ {}", row.label));
+        }
+        true
+    });
+}
+
+fn fold_key(key: KeyCode, entries: &[Choice], profile: usize, collapsed: &mut [bool]) -> usize {
+    match key {
+        KeyCode::Left => collapsed[profile] = true,
+        KeyCode::Right => collapsed[profile] = false,
+        KeyCode::Char(' ') => {
+            let any_open = entries
+                .iter()
+                .any(|entry| entry.instance != "main" && !collapsed[entry.profile]);
+            collapsed.fill(any_open);
+        }
+        _ => unreachable!(),
+    }
+    // Folding earlier groups also moves the selected profile's row.
+    entries
+        .iter()
+        .take_while(|entry| entry.profile != profile)
+        .filter(|entry| entry.instance == "main" || !collapsed[entry.profile])
+        .count()
+}
+
 fn highlight_in(hit: &Range<usize>, label: Range<usize>) -> Option<Range<usize>> {
     let start = hit.start.max(label.start);
     let end = hit.end.min(label.end);
@@ -473,6 +512,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
         let mut status: Option<String> = None;
         let mut query = String::new();
         let mut search_draft: Option<String> = None;
+        let mut collapsed = vec![false; profiles.len()];
         loop {
             if entries.is_empty() {
                 return Err("no sandbox profiles are configured".into());
@@ -481,7 +521,10 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 prompt.poll();
             }
             let active_query = search_draft.as_deref().unwrap_or(&query);
-            let visible = visible_rows(&entries, profiles, active_query);
+            let mut visible = visible_rows(&entries, profiles, active_query);
+            if active_query.is_empty() {
+                fold_rows(&mut visible, &entries, &collapsed);
+            }
             // Context rows show where a match lives but never receive launch or stop actions.
             let selectable: Vec<_> = visible
                 .iter()
@@ -560,7 +603,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 let search_line = if search_draft.is_some() {
                     format!("/{active_query}_   Enter: apply   Esc: cancel   Ctrl+U: clear")
                 } else if query.is_empty() {
-                    "/: search by profile or instance".into()
+                    "/: search by profile or instance   ←/→: collapse/expand   Space: toggle all".into()
                 } else {
                     format!("/{query}   /: edit   Esc: clear")
                 };
@@ -761,6 +804,19 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     }
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('/') => search_draft = Some(query.clone()),
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if query.is_empty() => {
+                        if let Some(choice) = selected_choice {
+                            if key.code == KeyCode::Right && !collapsed[choice.profile] {
+                                continue;
+                            }
+                            selection.select(Some(fold_key(
+                                key.code,
+                                &entries,
+                                choice.profile,
+                                &mut collapsed,
+                            )));
+                        }
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         if let Some(cursor) = cursor {
                             selection.select(Some(selectable[(cursor + 1) % selectable.len()]));
@@ -936,6 +992,42 @@ mod tests {
         assert_eq!(mains[0].label, "dev main");
         assert_eq!(mains[0].highlights, vec![4..8]);
         assert!(visible_rows(&entries, &profiles, "missing").is_empty());
+    }
+
+    #[test]
+    fn folding_keeps_the_selected_profile_and_marks_only_hidden_children() {
+        let entries =
+            [(0, "main"), (0, "n-project"), (1, "main")].map(|(profile, instance)| Choice {
+                profile,
+                instance: instance.into(),
+                state: InstanceState::default(),
+            });
+        let mut collapsed = [false; 2];
+        let row = |entry, branch, label| VisibleRow {
+            entry,
+            branch,
+            label: Cow::Borrowed(label),
+            matches: true,
+            highlights: vec![],
+        };
+        let mut rows = vec![
+            row(0, Branch::Profile, "dev"),
+            row(1, Branch::LastChild, "n-project"),
+            row(2, Branch::Profile, "Steam"),
+        ];
+        let expected = [
+            row(0, Branch::Profile, "▸ dev"),
+            row(2, Branch::Profile, "Steam"),
+        ];
+        assert_eq!(fold_key(KeyCode::Left, &entries, 0, &mut collapsed), 0);
+        fold_rows(&mut rows, &entries, &collapsed);
+        assert_eq!(rows, expected);
+        assert_eq!(fold_key(KeyCode::Right, &entries, 0, &mut collapsed), 0);
+        assert_eq!(collapsed, [false, false]);
+        assert_eq!(fold_key(KeyCode::Char(' '), &entries, 1, &mut collapsed), 1);
+        assert_eq!(collapsed, [true, true]);
+        assert_eq!(fold_key(KeyCode::Char(' '), &entries, 1, &mut collapsed), 2);
+        assert_eq!(collapsed, [false, false]);
     }
 
     #[test]
