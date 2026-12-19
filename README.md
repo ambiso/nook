@@ -754,24 +754,6 @@ the sandbox end with their exit status and leave no error.
 Programs inside the sandbox that report for themselves reach the terminal
 unchanged. Terminals without the protocol ignore the reports.
 
-Interactive shells can report each command too: working with the command line
-while it runs, then done, or an error with its exit status. List the shells
-that should do this:
-
-```nix
-programs.nook.sandboxes.dev.shellStatus = [ "bash" "zsh" "fish" ];
-```
-
-Nook injects the integration when it starts the guest's `$SHELL`
-interactively without arguments, and only for a listed shell. Your own startup
-files still load: bash's `~/.bashrc` first, then the hooks; zsh's files from
-your `ZDOTDIR` or home; fish's configuration before the hooks. Leave a shell
-out when it already reports for itself; it then starts untouched. `nk shell
-dev -- -c …`, scripts and commands run without the integration. The default
-is no shells. bash takes the command line from its history: a line it does
-not record there, through `HISTCONTROL`, `HISTIGNORE` or `set +o history`, is
-reported without one.
-
 ### Volumes and host directories
 
 Use `mounts` when an application needs storage outside its sandbox home. A
