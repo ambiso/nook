@@ -526,6 +526,18 @@ let
         exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect \
           --slice=app.slice --expand-environment=no -- "$@"
       '';
+      # The entry script already handled --prefer-cwd with its usual fallback.
+      # Only a strict --cwd reaches this launcher as a nonempty directory.
+      resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
+        set -u
+        directory=$1
+        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
+          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
+          exit 1
+        fi
+        exec ${lib.getExe shellPackage}
+      '';
+
       # Launch a desktop entry by its ID, resolved inside the guest like any
       # XDG launcher would: the user's data home first, then the data dirs,
       # which include the running generation's per-user profile. Only the ID
@@ -536,69 +548,6 @@ let
       # use the host's proxied bus. The bus starts them in their own unit.
       # The launch runs inside its own scope either way, so whatever it
       # spawns outlives the entry command.
-      # Program status (OSC 7501) for interactive shells: the launcher below
-      # starts $SHELL, the shell the guest environment chose, and injects the
-      # integration for it when shellStatus lists it, so the hooks always
-      # match the shell that actually runs. Without arguments only; `-c` and
-      # scripts run untouched.
-      shellStatusFile =
-        file: replacements:
-        pkgs.writeText "nook-shell-status-${file}" (
-          lib.replaceStrings (lib.attrNames replacements) (lib.attrValues replacements) (
-            builtins.readFile (./shell-status + "/${file}")
-          )
-        );
-      shellStatusReport = pkgs.writeShellScript "nook-shell-status-report" (
-        lib.replaceStrings [ "@base64@" ] [ "${pkgs.coreutils}/bin/base64" ] (
-          builtins.readFile ./shell-status/report.bash
-        )
-      );
-      shellStatusHooks = file: shellStatusFile file { "@report@" = "${shellStatusReport}"; };
-      shellStatusZdotdir = pkgs.linkFarm "nook-shell-status-zdotdir" [
-        {
-          name = ".zshenv";
-          path = shellStatusFile "zshenv" { "@hooks@" = "${shellStatusHooks "hooks.zsh"}"; };
-        }
-      ];
-      shellStatusArms = {
-        bash = ''
-          bash) exec "$shell" --rcfile ${shellStatusHooks "hooks.bash"} ;;
-        '';
-        zsh = ''
-          zsh)
-            if [[ -v ZDOTDIR ]]; then
-              export NOOK_ZDOTDIR=$ZDOTDIR
-            fi
-            export ZDOTDIR=${shellStatusZdotdir}
-            exec "$shell"
-            ;;
-        '';
-        fish = ''
-          fish) exec "$shell" --init-command "source ${shellStatusHooks "hooks.fish"}" ;;
-        '';
-      };
-      shellLauncher = pkgs.writeShellScript "sandbox-shell-${name}" ''
-        shell=''${SHELL:-${lib.getExe shellPackage}}
-        if (($# == 0)) && [[ -t 0 && -t 1 ]]; then
-          case ''${shell##*/} in
-            ${lib.concatMapStrings (shell: shellStatusArms.${shell}) cfg.shellStatus}
-          esac
-        fi
-        exec "$shell" "$@"
-      '';
-      shellEntry = if cfg.shellStatus == [ ] then "${lib.getExe shellPackage}" else "${shellLauncher}";
-      # The entry script already handled --prefer-cwd with its usual fallback.
-      # Only a strict --cwd reaches this launcher as a nonempty directory.
-      resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
-        set -u
-        directory=$1
-        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
-          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
-          exit 1
-        fi
-        exec ${shellEntry}
-      '';
-
       desktopLauncher = pkgs.writeShellScript "nook-launch-desktop-${name}" ''
         set -eu
         id=''${1-}
@@ -838,7 +787,7 @@ let
             identityVersion = 2;
             supervisorContract = 2;
             supervisorExecutable = "${launcher}/bin/.nook-root-wrapped";
-            shell = shellEntry;
+            shell = "${lib.getExe shellPackage}";
             entry = entry;
             # The entry script changes to NOOK_ENTRY_DIRECTORY itself and falls
             # back to the home, so the helper may pass any guest directory.
@@ -1037,32 +986,6 @@ let
           type = types.nullOr types.str;
           default = null;
           description = "Upstream desktop filename to preserve for window matching; a basic entry is generated if unavailable.";
-        };
-        shellStatus = lib.mkOption {
-          type = types.listOf (
-            types.enum [
-              "bash"
-              "zsh"
-              "fish"
-            ]
-          );
-          default = [ ];
-          example = [
-            "bash"
-            "zsh"
-            "fish"
-          ];
-          description = ''
-            Shells whose interactive sessions report each command's state to
-            the terminal through the program status protocol (OSC 7501):
-            working while a command runs, then done, or error with its exit
-            status. The host terminal may display the command line, including
-            sensitive arguments. Nook loads the hooks for listed shells when
-            it starts the guest's `$SHELL` interactively. The user's own
-            startup files still load first. Leave a shell out when it
-            already reports for itself. Terminals that do not implement the
-            protocol ignore the reports.
-          '';
         };
         desktopNameSuffix = lib.mkOption {
           type = types.str;

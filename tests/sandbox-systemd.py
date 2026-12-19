@@ -4,6 +4,7 @@ import re
 import shlex
 import textwrap
 import time
+from datetime import timedelta
 
 machine.start()
 machine.wait_for_unit("multi-user.target")
@@ -130,6 +131,87 @@ def cli(args):
 def inside(script, options=""):
     command = " -- bash -euc " + shlex.quote(textwrap.dedent(script))
     return cli("launch check " + options + command)
+
+
+def screen(output, rows=24, columns=100):
+    """Replay cursor moves and text so diffed redraws read as the screen, as
+    tests/tui-smoke.py does: a redraw writes only the cells that changed."""
+    grid = [[" "] * columns for _ in range(rows)]
+    row = column = 0
+    for match in re.finditer(
+        r"\x1b\[([0-9;?]*)([A-Za-z])|\x1b[^\[]|([^\x1b])", output
+    ):
+        parameters, final, character = match.groups()
+        if final == "H":
+            values = [int(value or 1) for value in parameters.split(";")] + [1, 1]
+            row, column = values[0] - 1, values[1] - 1
+        elif final == "J" and parameters == "2":
+            grid = [[" "] * columns for _ in range(rows)]
+        elif character == "\n":
+            row += 1
+        elif character == "\r":
+            column = 0
+        elif character is not None and 0 <= row < rows and 0 <= column < columns:
+            grid[row][column] = character
+            column += 1
+    return "\n".join("".join(line) for line in grid)
+
+
+class Terminal:
+    """A command in a 24x100 terminal, as the owner. Keys go in through a
+    FIFO, so each step can wait for what the previous one put on screen."""
+
+    def __init__(self, command, log, timeout=60):
+        self.log = log
+        self.keys = log + ".keys"
+        machine.succeed(
+            f"rm -f {log} {log}.rc {self.keys} {self.keys}.pid; "
+            f"mkfifo -m 0644 {self.keys}; "
+            # Hold the FIFO open: the end of one send is not the end of input.
+            f"{{ sleep infinity > {self.keys} 2>/dev/null & echo $! > {self.keys}.pid; }}; "
+            "{ "
+            + as_owner(
+                f"TERM=xterm-256color timeout {timeout} script --quiet --flush --return "
+                "--command "
+                + shlex.quote(f"stty rows 24 cols 100; {command}")
+                + f" {log}"
+            )
+            + f" < {self.keys}; echo $? > {log}.rc; }} > /dev/null 2>&1 &"
+        )
+
+    def output(self):
+        return base64.b64decode(
+            machine.succeed(f"base64 -w0 {self.log} 2>/dev/null || true")
+        )
+
+    def screen(self):
+        return screen(self.output().decode(errors="replace"))
+
+    def wait(self, text, timeout=60):
+        """Wait until the screen shows text."""
+        deadline = time.monotonic() + timeout
+        while text not in (shown := self.screen()):
+            assert time.monotonic() < deadline, f"{text!r} not on screen:\n{shown}"
+            time.sleep(0.1)
+
+    def wait_output(self, data, timeout=60):
+        """Wait until the output holds data, such as an escape sequence."""
+        deadline = time.monotonic() + timeout
+        while data not in self.output():
+            assert time.monotonic() < deadline, f"{data!r} not in {self.log}"
+            time.sleep(0.1)
+
+    def send(self, keys):
+        """Type keys, given as a printf format."""
+        machine.succeed(f"printf {shlex.quote(keys)} > {self.keys}")
+
+    def close(self):
+        """Wait for the command to exit; return its exit status."""
+        machine.wait_until_succeeds(
+            f"test -s {self.log}.rc", timeout=timedelta(seconds=120)
+        )
+        machine.succeed(f"kill $(cat {self.keys}.pid)")
+        return int(machine.succeed(f"cat {self.log}.rc"))
 
 
 def boot_machine(unit):
@@ -1144,14 +1226,10 @@ for desktop_id, query in [
     inside("test ! -e /.flatpak-info")
 
     # Exercise the actual TUI in a pseudo-terminal and quit without launching.
-    machine.succeed(
-        "(sleep 1; printf q) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 10 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk' /tmp/sandbox-tui.log"
-        )
-    )
-    machine.succeed("grep -q Nook /tmp/sandbox-tui.log")
+    tui = Terminal("nk", "/tmp/sandbox-tui.log", timeout=10)
+    tui.wait("Nook")
+    tui.send("q")
+    assert tui.close() == 0
 
     # Create a named instance through the real TUI, then leave its shell. The
     # home and service must outlive the terminal, and remain selectable stopped.
@@ -1159,18 +1237,13 @@ for desktop_id, query in [
         "mkdir -p /tmp/sandbox-tui-profiles; "
         "ln -s /etc/sandbox/profiles/ualice/check /tmp/sandbox-tui-profiles/check"
     )
-    machine.succeed(
-        "(sleep 1; printf 'nfrom-tui\\r'; sleep 2; "
-        "printf 'touch ~/tui-created; exit\\r'; "
-        "for tui_attempt in $(seq 1 200); do "
-        "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created "
-        "&& break; sleep 0.1; done) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 60 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
-            "/tmp/sandbox-tui-create.log"
-        )
-    )
+    tui = Terminal("nk --profiles /tmp/sandbox-tui-profiles", "/tmp/sandbox-tui-create.log")
+    tui.wait("Nook")
+    tui.send("nfrom-tui\\r")
+    # nk clears its starting report right before it hands the terminal over.
+    tui.wait_output(b"state=clear:id=nook/check/n-from-tui")
+    tui.send("touch ~/tui-created; exit\\r")
+    assert tui.close() == 0
     machine.succeed(
         "test -e /home/alice/.sandbox/check/instances/n-from-tui/home/tui-created"
     )
@@ -1241,15 +1314,18 @@ for desktop_id, query in [
 
     # Tab in the entry-directory prompt completes a guest path by asking the
     # running guest: only /etc starts with "et" in the guest root.
-    machine.succeed(
-        "(sleep 1; printf '/from-tui\\r'; sleep 1; printf c; sleep 1; "
-        "printf '\\025/et\\t'; sleep 5; printf '\\r'; sleep 1; printf q) | "
-        + as_owner(
-            "TERM=xterm-256color timeout 60 script --quiet --return --command "
-            "'stty rows 24 cols 100; nk --profiles /tmp/sandbox-tui-profiles' "
-            "/tmp/sandbox-tui-entry-directory.log"
-        )
+    tui = Terminal(
+        "nk --profiles /tmp/sandbox-tui-profiles", "/tmp/sandbox-tui-entry-directory.log"
     )
+    tui.wait("Nook")
+    tui.send("/from-tui\\rc")
+    tui.wait("Entry directory · check/n-from-tui")
+    # Ctrl+U clears the field; the input shows /etc/ once the guest answered.
+    tui.send("\\025/et\\t")
+    tui.wait("Directory: /etc/_")
+    # Saving is synchronous: q reaches the selector after it.
+    tui.send("\\rq")
+    assert tui.close() == 0
     assert (
         machine.succeed(
             "cat /home/alice/.sandbox/check/instances/n-from-tui/entry-directory"
@@ -1286,7 +1362,7 @@ for desktop_id, query in [
     machine.succeed(f"grep -Fx guest-output {shared_storage}/guest-marker")
 
     # Program status (OSC 7501): nk reports while it starts an instance and
-    # clears that once it runs; a listed shell reports each command.
+    # clears that once it runs.
     def status_reports(status_log):
         raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
         reports = []
@@ -1309,36 +1385,22 @@ for desktop_id, query in [
         run = as_owner(terminal_command(command, log, token=token))
         return machine.execute(f"({keys}) | {run}")[0]
 
-    def wait_in_log(status_log, text):
+    def wait_in_log(log, text):
         return (
-            f"for attempt in $(seq 1 600); do grep -aqF {shlex.quote(text)} {status_log} 2>/dev/null "
+            f"for attempt in $(seq 1 600); do grep -aqF {shlex.quote(text)} {log} 2>/dev/null "
             "&& break; sleep 0.1; done"
         )
 
-    # ignorespace keeps ` true` out of the history: its report must not carry
-    # the line before it, `false`, as its command line.
-    # The user's EXIT trap must see the shell's status after the clear report.
-    trap = shlex.quote("trap 'echo previous=$?' EXIT")
-    bashrc = f"printf '%s\\n' 'export NOOK_RC=ran' HISTCONTROL=ignorespace {trap} > ~/.bashrc"
-    cli("launch status -- bash -c " + shlex.quote(bashrc))
-    cli("stop status")
-    status_log = "/tmp/status-shell.log"
+    # A guest program's own report reaches the terminal unchanged, after nk's,
+    # and the command's exit status comes back.
+    guest = r"printf '\033]7501;state=done:id=guest:app=probe\033\\'; exit 37"
+    status_log = "/tmp/status-launch.log"
     assert (
-        in_terminal(
-            wait_in_log(status_log, "state=clear:id=nook/status/main")
-            + "; printf 'true\\r'; printf 'false\\r'; printf ' true\\r'; "
-            "printf 'echo rc=$NOOK_RC\\r'; printf 'bash -c \"exit 130\"\\r'; "
-            + wait_in_log(status_log, "state=idle:id=shell")
-            + "; printf 'exit 37\\r'; sleep 2",
-            "nk launch status",
-            status_log,
-        )
+        in_terminal(":", "nk launch status -- bash -c " + shlex.quote(guest), status_log)
         == 37
     )
-    machine.succeed(f"grep -q rc=ran {status_log}")
-    machine.succeed(f"grep -q previous=37 {status_log}")
     reports = status_reports(status_log)
-    assert [r for r in reports if r["id"] == "nook/status/main"] == [
+    assert reports == [
         {
             "state": "working",
             "id": "nook/status/main",
@@ -1346,28 +1408,8 @@ for desktop_id, query in [
             "msg": "Starting status main",
         },
         {"state": "clear", "id": "nook/status/main"},
+        {"state": "done", "id": "guest", "app": "probe"},
     ], reports
-    shell = [r for r in reports if r["id"] == "shell"]
-    assert all(r.get("app", "bash") == "bash" for r in shell), shell
-    assert [(r["state"], r.get("msg")) for r in shell[:10]] == [
-        ("working", "true"),
-        ("done", None),
-        ("working", "false"),
-        ("error", "exit status 1"),
-        ("working", None),
-        ("done", None),
-        ("working", "echo rc=$NOOK_RC"),
-        ("done", None),
-        ("working", 'bash -c "exit 130"'),
-        ("idle", None),
-    ], shell
-    assert [r["state"] for r in shell[10:]] == ["working", "clear"], shell
-
-    # With arguments the shell starts untouched.
-    status_log = "/tmp/status-arguments.log"
-    assert in_terminal(":", "nk shell status -- -c 'echo plain'", status_log) == 0
-    machine.succeed(f"grep -q plain {status_log}")
-    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
 
     # A failed entry leaves an error record behind.
     cli("stop status")
@@ -1381,115 +1423,6 @@ for desktop_id, query in [
             "msg": "instance is not running; omit --join to start it",
         }
     ]
-
-    # A shell not listed in shellStatus reports nothing itself.
-    status_log = "/tmp/status-unlisted.log"
-    assert (
-        in_terminal(
-            wait_in_log(status_log, "state=clear:id=nook/status-unlisted/main")
-            + "; printf 'false\\r'; printf 'echo un=$((6*7))\\r'; "
-            + wait_in_log(status_log, "un=42")
-            + "; printf 'exit\\r'; sleep 2",
-            "nk launch status-unlisted",
-            status_log,
-        )
-        == 0
-    )
-    assert [r for r in status_reports(status_log) if r["id"] == "shell"] == []
-    cli("stop status-unlisted")
-
-    # Starship, set up the usual way in each shell, must still draw its prompt
-    # with the exit status the command left: the hooks keep the user's own.
-    # The prompt prints a marker and that status, so the stream shows each
-    # prompt in order with the reports.
-    starship_toml = textwrap.dedent(
-        """\
-        add_newline = false
-        format = "<starship $status$character"
-        [status]
-        disabled = false
-        format = "st=$status "
-        [character]
-        success_symbol = "ok>"
-        error_symbol = "err>"
-        """
-    )
-    prompt_or_report = re.compile(
-        rb"<starship (st=\d+ )?(ok|err)>|\x1b\]7501;([^\x1b\x07]*)\x1b\\"
-    )
-
-    def prompts_and_reports(status_log):
-        raw = base64.b64decode(machine.succeed(f"base64 -w0 {status_log}"))
-        events = []
-        for match in prompt_or_report.finditer(raw):
-            if match[3] is None:
-                event = ("prompt", match[0].decode())
-            else:
-                fields = dict(p.split("=", 1) for p in match[3].decode().split(":"))
-                if fields["id"] != "shell":
-                    continue
-                message = fields.get("msg")
-                if message is not None:
-                    message = base64.b64decode(message).decode()
-                event = (fields["state"], message, fields.get("app"))
-            # A line editor may draw the same prompt again while it waits.
-            if not events or events[-1] != event:
-                events.append(event)
-        return events
-
-    for sandbox, shell, rc_file, rc_line in [
-        ("status", "bash", ".bashrc", 'eval "$(starship init bash)"'),
-        ("status-zsh", "zsh", ".zshrc", 'eval "$(starship init zsh)"'),
-        (
-            "status-fish",
-            "fish",
-            ".config/fish/config.fish",
-            "starship init fish | source",
-        ),
-    ]:
-        setup = (
-            "mkdir -p ~/.config/fish && "
-            f"printf '%s' {shlex.quote(starship_toml)} > ~/.config/starship.toml && "
-            f"printf '%s\\n' {shlex.quote(rc_line)} > ~/{rc_file}"
-        )
-        cli(f"launch {sandbox} -- bash -c " + shlex.quote(setup))
-        status_log = f"/tmp/status-starship-{shell}.log"
-        ok, failed = "<starship ok>", "<starship st=1 err>"
-        assert (
-            in_terminal(
-                wait_in_log(status_log, ok)
-                + "; printf 'true\\r'; "
-                + wait_in_log(status_log, "state=done:id=shell")
-                + "; printf 'false\\r'; "
-                + wait_in_log(status_log, failed)
-                # One command for all three shells; the typed line lacks
-                # its output, `sum42`.
-                + "; printf '%s\\r' 'printf %s%s su m42'; "
-                + wait_in_log(status_log, "sum42")
-                + "; printf 'exit\\r'; sleep 2",
-                f"nk launch {sandbox}",
-                status_log,
-            )
-            == 0
-        )
-        # fish runs its postexec event for `exit` too, before fish_exit.
-        exited = [("done", None, shell)] if shell == "fish" else []
-        assert prompts_and_reports(status_log) == [
-            ("prompt", ok),
-            ("working", "true", shell),
-            ("done", None, shell),
-            ("prompt", ok),
-            ("working", "false", shell),
-            ("error", "exit status 1", shell),
-            ("prompt", failed),
-            ("working", "printf %s%s su m42", shell),
-            ("done", None, shell),
-            ("prompt", ok),
-            ("working", "exit", shell),
-            *exited,
-            ("clear", None, None),
-        ], (shell, prompts_and_reports(status_log))
-        cli(f"stop {sandbox}")
 
     # Program resume (OSC 7577): nk reports how to bring a session back,
     # signed with the terminal's token, and clears that when the user ends it.
