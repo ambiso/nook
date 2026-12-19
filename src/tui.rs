@@ -309,6 +309,19 @@ struct VisibleRow<'a> {
     highlights: Vec<Range<usize>>,
 }
 
+fn page_target(rows: &[VisibleRow<'_>], selected: usize, down: bool) -> usize {
+    let is_main = |&i: &usize| rows[i].matches && rows[i].branch == Branch::Profile;
+    if down {
+        (selected + 1..rows.len()).chain(0..selected).find(is_main)
+    } else {
+        (0..selected)
+            .rev()
+            .chain((selected + 1..rows.len()).rev())
+            .find(is_main)
+    }
+    .unwrap_or(selected)
+}
+
 fn visible_rows<'a>(
     entries: &'a [Choice],
     profiles: &'a [Profile],
@@ -772,6 +785,10 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                             selection.select(Some(selectable[previous]));
                         }
                     }
+                    KeyCode::PageUp | KeyCode::PageDown => {
+                        let down = key.code == KeyCode::PageDown;
+                        selection.select(selected.map(|i| page_target(&visible, i, down)));
+                    }
                     KeyCode::Enter => {
                         if let Some(choice) = selected_choice {
                             return Ok(Some(choice.clone()));
@@ -872,8 +889,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
 mod tests {
     use super::*;
 
-    #[test]
-    fn child_search_keeps_a_nonselectable_parent_for_context() {
+    fn profile_rows_fixture() -> ([Profile; 2], [Choice; 3]) {
         let profile = |name: &str| Profile {
             dir: Default::default(),
             values: [("name".into(), name.into())].into(),
@@ -905,6 +921,31 @@ mod tests {
             },
         ];
 
+        (profiles, entries)
+    }
+
+    #[test]
+    fn paging_skips_children_and_wraps_between_main_instances() {
+        let (profiles, entries) = profile_rows_fixture();
+        let mut entries = entries.to_vec();
+        entries.push(Choice {
+            profile: 1,
+            instance: "n-game".into(),
+            state: InstanceState::default(),
+        });
+        let rows = visible_rows(&entries, &profiles, "");
+        for (selected, up, down) in [(0, 2, 2), (1, 0, 2), (2, 0, 0), (3, 2, 0)] {
+            assert_eq!(page_target(&rows, selected, false), up);
+            assert_eq!(page_target(&rows, selected, true), down);
+        }
+        let filtered = visible_rows(&entries, &profiles, "project");
+        assert_eq!(page_target(&filtered, 1, false), 1);
+        assert_eq!(page_target(&filtered, 1, true), 1);
+    }
+
+    #[test]
+    fn child_search_keeps_a_nonselectable_parent_for_context() {
+        let (profiles, entries) = profile_rows_fixture();
         let steam = visible_rows(&entries, &profiles, "STEAM");
         assert_eq!(steam[0].entry, 2);
         assert_eq!(steam[0].highlights, vec![0..5]);
