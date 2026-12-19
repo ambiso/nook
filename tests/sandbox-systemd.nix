@@ -390,6 +390,9 @@ pkgs.testers.runNixOSTest {
         startX = true;
         extraSystemCalls = [ "perf_event_open" ];
         resourceLimits = {
+          # A hard limit of 0 must reach the guest, and the guest cannot raise
+          # it. Its systemd tries to at boot, so each start of this sandbox
+          # logs "Failed to set RLIMIT_CORE: Operation not permitted" on purpose.
           CORE = 0;
           MEMLOCK = "64M";
         };
