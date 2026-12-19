@@ -618,6 +618,11 @@ for context and the cursor moves among the matches.
 all profiles if any children are visible, otherwise it expands them all.
 Search temporarily shows matching children and disables folding until cleared.
 
+A collapsed group counts the main instance and its children. **● 2/5 running**
+means two of five are running. CPU, RAM and swap show totals for the running
+instances. Uptime shows the longest current uptime. A missing measurement
+leaves that metric blank (—). Actions still target the main instance.
+
 By default, leaving a shell launched from the selector exits `nk` with the
 shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
 and prints the result below the shell output. A successful exit appears in

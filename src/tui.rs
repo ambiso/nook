@@ -96,6 +96,41 @@ fn status_span(state: InstanceState) -> Span<'static> {
     Span::styled(format!(" {label:<STATUS_WIDTH$}"), style)
 }
 
+fn group_summary(entries: &[Choice], usage: &[Usage]) -> (Span<'static>, Usage) {
+    let active = entries
+        .iter()
+        .zip(usage)
+        .filter(|(entry, _)| entry.state.running)
+        .map(|(_, sample)| sample);
+    let running = active.clone().count();
+    let (dot, style) = if running > 0 {
+        ("●", Style::new().fg(Color::Green))
+    } else {
+        ("○", Style::new().add_modifier(Modifier::DIM))
+    };
+    let status = Span::styled(format!(" {dot} {running}/{} running", entries.len()), style);
+    if running == 0 {
+        return (status, Usage::default());
+    }
+
+    // Sum before formatting. A missing sample makes only that metric unknown.
+    let total_bytes = |field: fn(&Usage) -> Option<u64>| {
+        active
+            .clone()
+            .try_fold(0_u64, |sum, sample| sum.checked_add(field(sample)?))
+    };
+    let totals = Usage {
+        ram_bytes: total_bytes(|u| u.ram_bytes),
+        swap_bytes: total_bytes(|u| u.swap_bytes),
+        cpu_percent: active.clone().map(|u| u.cpu_percent).sum(),
+        uptime_seconds: active
+            .clone()
+            .try_fold(0, |oldest, u| Some(oldest.max(u.uptime_seconds?))),
+        ..Usage::default()
+    };
+    (status, totals)
+}
+
 struct Columns {
     name: usize,
     stats_count: usize,
@@ -116,6 +151,7 @@ impl Columns {
         entries: &[Choice],
         visible: &[VisibleRow<'_>],
         directories: &[Option<String>],
+        status_width: usize,
     ) -> Self {
         let name = entries
             .iter()
@@ -135,7 +171,7 @@ impl Columns {
             .unwrap_or(0)
             .max("Sandbox".len());
         // Reserve two cells for the selection marker.
-        let base_width = 2 + name + 1 + STATUS_WIDTH;
+        let base_width = 2 + name + 1 + status_width;
         // Count only the stats `stats` shows, so the rest is left to the
         // directory: RAM and swap come as a pair, and there are four at most.
         let stats_count = match width.saturating_sub(base_width) / (1 + Self::STAT_WIDTH) {
@@ -538,6 +574,27 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
             let selected = cursor.map(|index| selectable[index]);
             selection.select(selected);
             let selected_choice = selected.map(|index| &entries[visible[index].entry]);
+            let summaries: Vec<_> = visible
+                .iter()
+                .map(|row| {
+                    let i = row.entry;
+                    let profile = entries[i].profile;
+                    if !active_query.is_empty() || !collapsed[profile] {
+                        return None;
+                    }
+                    let count = entries[i..]
+                        .iter()
+                        .take_while(|e| e.profile == profile)
+                        .count();
+                    (count > 1).then(|| group_summary(&entries[i..i + count], &usage[i..i + count]))
+                })
+                .collect();
+            let status_width = summaries
+                .iter()
+                .flatten()
+                .map(|(span, _)| span.width() - 1)
+                .max()
+                .unwrap_or(STATUS_WIDTH);
             terminal.draw(|frame| {
                 let [list_area, help_area] =
                     Layout::vertical([Constraint::Min(3), Constraint::Length(3)])
@@ -552,9 +609,10 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     &entries,
                     &visible,
                     &directories,
+                    status_width,
                 );
                 let header = format!(
-                    "  {:<width$} {:<STATUS_WIDTH$}{}{}",
+                    "  {:<width$} {:<status_width$}{}{}",
                     "Sandbox",
                     "Status",
                     columns.stats("RAM", "Swap", "Uptime", "CPU"),
@@ -563,9 +621,12 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 );
                 frame.render_widget(Line::styled(header, Style::new().add_modifier(Modifier::BOLD)), header_area);
 
-                let rows = visible.iter().map(|row| {
+                let rows = visible.iter().zip(&summaries).map(|(row, summary)| {
                     let choice = &entries[row.entry];
-                    let usage = &usage[row.entry];
+                    let (status, usage) = match summary {
+                        Some((status, totals)) => (status.clone(), totals),
+                        None => (status_span(choice.state), &usage[row.entry]),
+                    };
                     let prefix = row.branch.prefix();
                     let name_width = columns.name - prefix.chars().count();
                     let cpu = usage.cpu_percent.map_or_else(
@@ -580,7 +641,9 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     );
                     let mut spans = vec![Span::raw(prefix)];
                     spans.extend(name_spans(row, name_width, profile_colors[choice.profile]));
-                    spans.push(status_span(choice.state));
+                    let padding = status_width + 1 - status.width();
+                    spans.push(status);
+                    spans.push(Span::raw(" ".repeat(padding)));
                     spans.push(Span::raw(metrics));
                     if let Some(directory) = columns.directory(directories[row.entry].as_deref()) {
                         spans.push(Span::styled(
@@ -1061,6 +1124,53 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_usage_counts_children_and_rounds_only_after_summing() {
+        let mut entries = ["main", "n-a", "n-b"].map(|instance| Choice {
+            profile: 0,
+            instance: instance.into(),
+            state: InstanceState {
+                running: instance != "main",
+                stopping: false,
+            },
+        });
+        let mut samples = [0, 60, 90].map(|seconds| Usage {
+            uptime_seconds: Some(seconds),
+            cpu_percent: Some(0.04),
+            ram_bytes: Some(1065),
+            swap_bytes: Some(512),
+            ..Usage::default()
+        });
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(
+            status,
+            Span::styled(" ● 2/3 running", Style::new().fg(Color::Green))
+        );
+        assert_eq!(total.uptime_seconds, Some(90));
+        assert_eq!(total.cpu_percent, Some(0.08));
+        assert_eq!(total.ram_bytes, Some(2130));
+        assert_eq!(format_bytes(total.ram_bytes), "2.1 KiB");
+        assert_eq!(total.swap_bytes, Some(1024));
+
+        entries[0].state.running = true;
+        samples[0].cpu_percent = None;
+        samples[0].ram_bytes = Some(u64::MAX);
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(status.content, " ● 3/3 running");
+        assert_eq!(total.cpu_percent, None);
+        assert_eq!(total.ram_bytes, None);
+        assert_eq!(total.swap_bytes, Some(1536));
+        for entry in &mut entries {
+            entry.state.running = false;
+        }
+        let (status, total) = group_summary(&entries, &samples);
+        assert_eq!(status.content, " ○ 0/3 running");
+        assert_eq!(total.cpu_percent, None);
+        assert_eq!(total.swap_bytes, None);
+        assert_eq!(total.ram_bytes, None);
+        assert_eq!(total.uptime_seconds, None);
+    }
+
+    #[test]
     fn status_markers_take_the_same_space() {
         let states = [
             (
@@ -1107,7 +1217,7 @@ mod tests {
         // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
         // however many more stats would fit in it.
         for width in [65 + 2 + 16, 120, 300] {
-            let columns = Columns::fit(width, &profiles, &entries, &[], &directories);
+            let columns = Columns::fit(width, &profiles, &entries, &[], &directories, STATUS_WIDTH);
             assert_eq!(columns.stats_count, 4, "{width}");
             let row = format!(
                 "  {:<7} {:<STATUS_WIDTH$}{}{}",
