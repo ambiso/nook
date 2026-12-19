@@ -151,7 +151,7 @@ impl Columns {
         profiles: &[Profile],
         entries: &[Choice],
         visible: &[VisibleRow<'_>],
-        directories: &[Option<String>],
+        directories: &[Option<&str>],
         status_width: usize,
         has_summaries: bool,
     ) -> Self {
@@ -195,7 +195,7 @@ impl Columns {
     /// component after `…/`: a shortened path still tells which directory it
     /// is. A long last component hides the column rather than all of them
     /// becoming an unreadable `…`.
-    fn directory_width(available: usize, directories: &[Option<String>]) -> Option<usize> {
+    fn directory_width(available: usize, directories: &[Option<&str>]) -> Option<usize> {
         let needed = directories.iter().flatten().map(|d| narrowest(d)).max()?;
         (available >= needed.max(Self::DIRECTORY_HEADER.len())).then_some(available)
     }
@@ -595,21 +595,33 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
             let selected = cursor.map(|index| selectable[index]);
             selection.select(selected);
             let selected_choice = selected.map(|index| &entries[visible[index].entry]);
-            let summaries: Vec<_> = visible
+            let (summaries, row_directories): (Vec<_>, Vec<_>) = visible
                 .iter()
                 .map(|row| {
                     let i = row.entry;
                     let profile = entries[i].profile;
                     if !active_query.is_empty() || !collapsed[profile] {
-                        return None;
+                        return (None, directories[i].as_deref());
                     }
                     let count = entries[i..]
                         .iter()
                         .take_while(|e| e.profile == profile)
                         .count();
-                    (count > 1).then(|| group_summary(&entries[i..i + count], &usage[i..i + count]))
+                    if count == 1 {
+                        return (None, directories[i].as_deref());
+                    }
+                    let group = i..i + count;
+                    let directory = directories[group.clone()]
+                        .iter()
+                        .any(Option::is_some)
+                        .then_some("…");
+                    (
+                        Some(group_summary(&entries[group.clone()], &usage[group])),
+                        directory,
+                    )
                 })
-                .collect();
+                .unzip();
+            let on_group = selected.is_some_and(|i| summaries[i].is_some());
             let status_width = summaries
                 .iter()
                 .flatten()
@@ -629,7 +641,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     profiles,
                     &entries,
                     &visible,
-                    &directories,
+                    &row_directories,
                     status_width,
                     summaries.iter().any(Option::is_some),
                 );
@@ -669,7 +681,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     spans.push(status);
                     spans.push(Span::raw(" ".repeat(padding)));
                     spans.push(Span::raw(metrics));
-                    if let Some(directory) = columns.directory(directories[row.entry].as_deref()) {
+                    if let Some(directory) = columns.directory(row_directories[index]) {
                         spans.push(Span::styled(
                             directory,
                             Style::new().add_modifier(Modifier::DIM),
@@ -696,6 +708,8 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 };
                 let help = status.as_deref().unwrap_or(if visible.is_empty() {
                     "No matching instances"
+                } else if on_group {
+                    "↑/↓ j/k: select   Enter: expand   n: named   e: ephemeral   c: cwd   s: stop   q: quit"
                 } else {
                     "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   c: cwd   s: stop   d: delete   q: quit"
                 });
@@ -913,6 +927,11 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                         if let Some(cursor) = cursor {
                             let previous = (cursor + selectable.len() - 1) % selectable.len();
                             selection.select(Some(selectable[previous]));
+                        }
+                    }
+                    KeyCode::Enter if on_group => {
+                        if let Some(choice) = selected_choice {
+                            collapsed[choice.profile] = false;
                         }
                     }
                     KeyCode::Enter => {
@@ -1236,7 +1255,7 @@ mod tests {
             instance: "main".into(),
             state: InstanceState::default(),
         }];
-        let directories = [Some("~/infrastructure".to_owned())];
+        let directories = [Some("~/infrastructure")];
         // Marker, "Sandbox", gap, status and the four stats take
         // 2 + 7 + 1 + 11 + 4 × 11 = 65 cells. The directory gets the rest,
         // however many more stats would fit in it.
@@ -1256,7 +1275,7 @@ mod tests {
                 "dev",
                 "",
                 columns.stats("1", "2", "3", "4", false, false),
-                columns.directory(directories[0].as_deref()).unwrap(),
+                columns.directory(directories[0]).unwrap(),
             );
             assert_eq!(row.width(), 65 + 2 + 16, "{width}");
             assert!(row.ends_with("  ~/infrastructure"), "{width}");
@@ -1329,20 +1348,13 @@ mod tests {
 
     #[test]
     fn the_directory_column_needs_its_header_and_every_last_component() {
-        let saved = |values: &[&str]| -> Vec<Option<String>> {
-            values
-                .iter()
-                .map(|value| Some((*value).into()))
-                .chain([None])
-                .collect()
-        };
         // Nothing saved: no column.
         assert_eq!(Columns::directory_width(80, &[None, None]), None);
         // Short values still need room for the header.
-        assert_eq!(Columns::directory_width(8, &saved(&["~/cv"])), None);
-        assert_eq!(Columns::directory_width(9, &saved(&["~/cv"])), Some(9));
+        assert_eq!(Columns::directory_width(8, &[Some("~/cv"), None]), None);
+        assert_eq!(Columns::directory_width(9, &[Some("~/cv"), None]), Some(9));
         // `~/a/b/project` may shorten to `…/project`; `~/infrastructure` may not.
-        let directories = saved(&["~/a/b/project", "~/infrastructure"]);
+        let directories = [Some("~/a/b/project"), Some("~/infrastructure"), None];
         assert_eq!(Columns::directory_width(15, &directories), None);
         assert_eq!(Columns::directory_width(16, &directories), Some(16));
         let columns = Columns {
