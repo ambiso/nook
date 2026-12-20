@@ -310,14 +310,35 @@ struct VisibleRow<'a> {
 }
 
 fn page_target(rows: &[VisibleRow<'_>], selected: usize, down: bool) -> usize {
-    let is_main = |&i: &usize| rows[i].matches && rows[i].branch == Branch::Profile;
+    jump_target(rows, selected, down, |row| row.branch == Branch::Profile)
+}
+
+fn running_target(
+    rows: &[VisibleRow<'_>],
+    entries: &[Choice],
+    selected: usize,
+    down: bool,
+) -> usize {
+    jump_target(rows, selected, down, |row| {
+        let state = entries[row.entry].state;
+        state.running && !state.stopping
+    })
+}
+
+fn jump_target(
+    rows: &[VisibleRow<'_>],
+    selected: usize,
+    down: bool,
+    eligible: impl Fn(&VisibleRow<'_>) -> bool,
+) -> usize {
+    let target = |&i: &usize| rows[i].matches && eligible(&rows[i]);
     if down {
-        (selected + 1..rows.len()).chain(0..selected).find(is_main)
+        (selected + 1..rows.len()).chain(0..selected).find(target)
     } else {
         (0..selected)
             .rev()
             .chain((selected + 1..rows.len()).rev())
-            .find(is_main)
+            .find(target)
     }
     .unwrap_or(selected)
 }
@@ -774,6 +795,11 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     }
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('/') => search_draft = Some(query.clone()),
+                    KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::CONTROL => {
+                        let down = key.code == KeyCode::Down;
+                        selection
+                            .select(selected.map(|i| running_target(&visible, &entries, i, down)));
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         if let Some(cursor) = cursor {
                             selection.select(Some(selectable[(cursor + 1) % selectable.len()]));
@@ -922,6 +948,25 @@ mod tests {
         ];
 
         (profiles, entries)
+    }
+
+    #[test]
+    fn running_jumps_include_children_and_skip_stopping_and_context_rows() {
+        let (profiles, mut entries) = profile_rows_fixture();
+        entries[1].state.running = true;
+        entries[2].state.running = true;
+        entries[2].state.stopping = true;
+        let rows = visible_rows(&entries, &profiles, "");
+        for (selected, up, down) in [(0, 1, 1), (1, 0, 0), (2, 1, 0)] {
+            assert_eq!(running_target(&rows, &entries, selected, false), up);
+            assert_eq!(running_target(&rows, &entries, selected, true), down);
+        }
+        let filtered = visible_rows(&entries, &profiles, "project");
+        assert_eq!(running_target(&filtered, &entries, 1, false), 1);
+        entries[0].state.running = false;
+        entries[1].state.running = false;
+        let rows = visible_rows(&entries, &profiles, "");
+        assert_eq!(running_target(&rows, &entries, 1, true), 1);
     }
 
     #[test]

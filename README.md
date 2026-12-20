@@ -601,7 +601,8 @@ it cannot be combined with `--ephemeral`, which always creates a new instance.
 
 In the selector, use arrows or **j/k** to select a row,
 **Page Up** or **Page Down** to jump to the previous or next matching main
-instance (wrapping at either end), **Enter** to launch/enter,
+instance, and **Ctrl+↑/↓** to jump to the previous or next matching running
+instance. Both shortcuts wrap at either end. Use **Enter** to launch/enter,
 **/** to search profile and instance names (matching text is underlined,
 **Enter** keeps the filter, **Esc** cancels or clears it, and **Backspace** on an
 empty query exits search),
