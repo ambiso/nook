@@ -535,7 +535,7 @@ try:
     # The session ended with the connection.
     no_sessions = "test -z \"$(systemctl --user list-units --no-legend 'sandbox-directory-completion@*')\""
     machine.wait_until_succeeds(
-        launcher("launch check -- bash -c " + shlex.quote(no_sessions)), timeout=30
+        launcher("launch check -- bash -c " + shlex.quote(no_sessions)), timeout=timedelta(seconds=30)
     )
     # The guest owns its completion directory, as it owns its home: what it
     # leaves there never stops the next start. A directory it made
@@ -795,7 +795,7 @@ try:
     )
     machine.execute(f"{watcher} >/tmp/appearance-watcher.log 2>&1 &")
     machine.wait_until_succeeds(
-        "grep -q 'appearance watcher ready' /tmp/appearance-watcher.log", timeout=30
+        "grep -q 'appearance watcher ready' /tmp/appearance-watcher.log", timeout=timedelta(seconds=30)
     )
     machine.succeed(
         as_owner(
@@ -803,7 +803,7 @@ try:
         )
     )
     machine.wait_until_succeeds(
-        "grep -q 'appearance change received' /tmp/appearance-watcher.log", timeout=30
+        "grep -q 'appearance change received' /tmp/appearance-watcher.log", timeout=timedelta(seconds=30)
     )
     machine.succeed(
         as_owner(
@@ -1131,9 +1131,9 @@ for desktop_id, query in [
         claimer_stem = host_stem("exporter", "claimer.desktop")
         game_entry = f"{exported}/{game_stem}.desktop"
         # The host path unit notices the guest's change and syncs.
-        machine.wait_until_succeeds(as_owner(f"test -f {game_entry}"), timeout=60)
+        machine.wait_until_succeeds(as_owner(f"test -f {game_entry}"), timeout=timedelta(seconds=60))
         machine.wait_until_succeeds(
-            as_owner(f"test -f {exported}/{linked_stem}.desktop"), timeout=60
+            as_owner(f"test -f {exported}/{linked_stem}.desktop"), timeout=timedelta(seconds=60)
         )
         entry = machine.succeed(as_owner(f"cat {game_entry}"))
         lines = entry.splitlines()
@@ -1176,7 +1176,7 @@ for desktop_id, query in [
         ]:
             machine.wait_until_succeeds(
                 as_owner(f"grep -Fx StartupWMClass={window_class} {exported}/{stem}.desktop"),
-                timeout=60,
+                timeout=timedelta(seconds=60),
             )
         # Linked, hidden and dot entries are not exported.
         exported_files = machine.succeed(as_owner(f"ls -1 {exported}")).splitlines()
@@ -1219,7 +1219,7 @@ for desktop_id, query in [
             "launch exporter -- rm "
             + shlex.quote(f"/home/alice/.local/share/applications/{game_id}")
         )
-        machine.wait_until_succeeds(as_owner(f"test ! -e {game_entry}"), timeout=60)
+        machine.wait_until_succeeds(as_owner(f"test ! -e {game_entry}"), timeout=timedelta(seconds=60))
         machine.succeed(as_owner(f"test ! -e {icon}"))
         cli("stop exporter")
     cli("stop fallback")
@@ -1755,7 +1755,7 @@ for desktop_id, query in [
     machine.fail("systemctl is-active --quiet sandbox-ualice-no-portals@main.service")
     assert "\t" in machine.succeed(f"cat {old_profile}/profile").split("activation\t", 1)[1]
     assert "\t" in machine.succeed(f"cat {old_profile}/profile").split("system\t", 1)[1]
-    machine.succeed(f"{UPDATED_SYSTEM}/bin/switch-to-configuration test", timeout=120)
+    machine.succeed(f"{UPDATED_SYSTEM}/bin/switch-to-configuration test", timeout=timedelta(seconds=120))
     installed_profile = machine.succeed(
         "readlink -f /etc/sandbox/profiles/ualice/check"
     ).strip()
@@ -1820,7 +1820,7 @@ for desktop_id, query in [
     cli("stop check")
     assert inside("printf '%s' \"$NOOK_TEST_REVISION\"").strip() == "updated"
     cli("stop check")
-    machine.succeed(f"{BASE_SYSTEM}/bin/switch-to-configuration test", timeout=120)
+    machine.succeed(f"{BASE_SYSTEM}/bin/switch-to-configuration test", timeout=timedelta(seconds=120))
 except Exception:
     machine.execute("journalctl -b --no-pager -u sandbox-ualice-check@main.service")
     raise

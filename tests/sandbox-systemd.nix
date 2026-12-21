@@ -313,7 +313,10 @@ pkgs.testers.runNixOSTest {
       wantedBy = [ "default.target" ];
       bindsTo = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
-      serviceConfig.ExecStart = "${pkgs.weston}/bin/weston --backend=headless --renderer=pixman --socket=wayland-test --idle-time=0 --no-config";
+      # Headless Weston has no input devices, and without --fake-seat no
+      # wl_seat either. GTK then has no seat for its keyboard and logs a
+      # Gdk-CRITICAL, which never happens on a real desktop.
+      serviceConfig.ExecStart = "${pkgs.weston}/bin/weston --backend=headless --renderer=pixman --fake-seat --socket=wayland-test --idle-time=0 --no-config";
       unitConfig.ConditionUser = "alice";
     };
     systemd.user.services.xdg-desktop-portal-gtk.environment.WAYLAND_DISPLAY = "wayland-test";
@@ -390,6 +393,9 @@ pkgs.testers.runNixOSTest {
         startX = true;
         extraSystemCalls = [ "perf_event_open" ];
         resourceLimits = {
+          # A hard limit of 0 must reach the guest, and the guest cannot raise
+          # it. Its systemd tries to at boot, so each start of this sandbox
+          # logs "Failed to set RLIMIT_CORE: Operation not permitted" on purpose.
           CORE = 0;
           MEMLOCK = "64M";
         };
