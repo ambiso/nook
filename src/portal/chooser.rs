@@ -219,6 +219,11 @@ impl Request {
         // Use the same filtered, Flatpak-identified connection as other
         // portal calls. Only the host frontend can grant document access.
         let peer = Peer::connect(&self.host)?;
+        super::bus_call(
+            &peer.upstream,
+            "AddMatch",
+            &[format!("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{DESKTOP}'").into()],
+        )?;
         if self.cancelled() {
             return Ok(None);
         }
@@ -234,6 +239,7 @@ impl Request {
             .send(call)
             .map_err(|_| "host bus disconnected")?;
         let mut handle = None;
+        let mut early = HashMap::new();
         loop {
             if self.cancelled() {
                 if let Some(path) = handle {
@@ -247,14 +253,29 @@ impl Request {
             while let Some(mut msg) = peer.upstream.pop_message() {
                 if msg.get_reply_serial() == Some(serial) {
                     msg.as_result()?;
-                    handle = Some(msg.read1::<Path<'static>>()?);
+                    let path = msg.read1::<Path<'static>>()?;
+                    if let Some(response) = early.remove(&path) {
+                        return Ok(Some(response));
+                    }
+                    handle = Some(path);
+                } else if msg.sender().as_deref() == Some("org.freedesktop.DBus")
+                    && msg.member().as_deref() == Some("NameOwnerChanged")
+                {
+                    let (name, old, _) = msg.read3::<String, String, String>()?;
+                    if name == DESKTOP && !old.is_empty() {
+                        return Err("host portal exited during file selection".into());
+                    }
                 } else if msg.msg_type() == MessageType::Signal
                     && msg.interface().as_deref() == Some(REQUEST)
                     && msg.member().as_deref() == Some("Response")
-                    && handle.is_some()
-                    && msg.path() == handle
+                    && let Some(path) = msg.path().map(|p| p.into_static())
                 {
-                    return Ok(Some(msg));
+                    if handle.as_ref() == Some(&path) {
+                        return Ok(Some(msg));
+                    }
+                    if handle.is_none() {
+                        early.insert(path, msg);
+                    }
                 }
             }
         }

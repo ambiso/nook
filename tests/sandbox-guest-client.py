@@ -38,7 +38,7 @@ def receive(code, results, path):
 bus.add_signal_receiver(receive, "Response", request, service, path_keyword="path")
 
 
-def start(title, method=chooser.OpenFile, **options):
+def start(title, method=chooser.OpenFile, peer=peer, **options):
     expected = f"{root}/request/{peer}/{title}"
     options["handle_token"] = title
     handle = method("", title, dbus.Dictionary(options, signature="sv"))
@@ -90,6 +90,17 @@ dbus.Interface(dialog, request).Close()
 wait_marker("dialog-closed", held)
 assert result(start("after_close"))[0] == 0
 assert held not in responses
+
+other = dbus.SessionBus(private=True)
+other_chooser = dbus.Interface(
+    other.get_object(service, root), "org.freedesktop.portal.FileChooser"
+)
+abandoned = start(
+    "hold", other_chooser.OpenFile, other.get_unique_name()[1:].replace(".", "_")
+)
+wait_marker("dialog-open", abandoned)
+other.close()
+wait_marker("dialog-closed", abandoned)
 
 # The existing host client verifies Settings forwarding and reads a real
 # document grant. Cancellation above must never have opened the host picker.
