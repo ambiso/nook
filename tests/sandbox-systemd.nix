@@ -601,6 +601,12 @@ pkgs.testers.runNixOSTest {
           qtPortalCheck
         ];
       };
+      # Program status: nk reports while it starts an instance.
+      programs.nook.sandboxes.status = {
+        gpu = false;
+        audio = false;
+        network = false;
+      };
       programs.nook.sandboxes.no-appearance = {
         hostSessionBus = false;
         inheritAppearance = false;
