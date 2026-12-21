@@ -28,6 +28,9 @@ pub const RUNTIME_ENVIRONMENT_NAMES: &[&str] = &[
     "DBUS_SYSTEM_BUS_ADDRESS",
     "NOOK_FORWARDED_ENVIRONMENT",
     "NOOK_ENTRY_DIRECTORY",
+    // The program resume token belongs to the host terminal: whoever holds it
+    // can register commands that run as the owner on the host.
+    "OSC7577_TOKEN",
 ];
 
 pub fn valid_forwarded_environment_assignment(assignment: &str, allowed_names: &[String]) -> bool {
@@ -993,6 +996,7 @@ mod tests {
             "PATH",
             "DISPLAY",
             "NOOK_FORWARDED_ENVIRONMENT",
+            "OSC7577_TOKEN",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -1004,6 +1008,7 @@ mod tests {
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
             "DISPLAY=:0",
             "NOOK_FORWARDED_ENVIRONMENT=PATH",
+            "OSC7577_TOKEN=abcdefghijklmnopqrstuv",
             "XDG_CURRENT_DESKTOP=",
             "XDG_CURRENT_DESKTOP=GNOME\nPATH=/host/bin",
         ] {

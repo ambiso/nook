@@ -87,6 +87,9 @@ let
     "DBUS_SYSTEM_BUS_ADDRESS"
     "NOOK_FORWARDED_ENVIRONMENT"
     "NOOK_ENTRY_DIRECTORY"
+    # The program resume token belongs to the host terminal: whoever holds it
+    # can register commands that run as the owner on the host.
+    "OSC7577_TOKEN"
   ];
   resourceLimitNames = [
     "CPU"
@@ -565,6 +568,18 @@ let
         exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect \
           --slice=app.slice --expand-environment=no -- "$@"
       '';
+      # The entry script already handled --prefer-cwd with its usual fallback.
+      # Only a strict --cwd reaches this launcher as a nonempty directory.
+      resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
+        set -u
+        directory=$1
+        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
+          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
+          exit 1
+        fi
+        exec ${lib.getExe shellPackage}
+      '';
+
       # Launch a desktop entry by its ID, resolved inside the guest like any
       # XDG launcher would: the user's data home first, then the data dirs,
       # which include the running generation's per-user profile. Only the ID
@@ -849,6 +864,11 @@ let
           // lib.optionalAttrs (cfg.deviceRules != [ ]) {
             deviceRules = builtins.toJSON cfg.deviceRules;
           }
+          // lib.optionalAttrs cfg.resume {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            resume = 1;
+            resumeLauncher = resumeLauncher;
+          }
           // lib.optionalAttrs cfg.directoryCompletion {
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
@@ -1039,6 +1059,17 @@ let
           type = types.str;
           default = "";
           description = "Append to the displayed application name while preserving its desktop ID.";
+        };
+        resume = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let terminals that implement the program resume protocol
+            (OSC 7577) restore interactive shells after a restart. Both the
+            current and running profiles must enable resume for `nk` to
+            register a shell. `nk resume` accepts no commands. When disabled,
+            this sandbox refuses restore requests and sends no new reports.
+          '';
         };
         exportDesktopEntries = lib.mkOption {
           type = types.bool;

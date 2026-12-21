@@ -607,6 +607,13 @@ pkgs.testers.runNixOSTest {
         audio = false;
         network = false;
       };
+      # Program resume: nk reports these sessions and `nk resume` accepts them.
+      programs.nook.sandboxes.resumable = {
+        gpu = false;
+        audio = false;
+        network = false;
+        resume = true;
+      };
       programs.nook.sandboxes.no-appearance = {
         hostSessionBus = false;
         inheritAppearance = false;
