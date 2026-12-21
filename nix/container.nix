@@ -16,6 +16,7 @@
   podman,
   portals,
   fileChooser,
+  sandboxName,
   inheritAppearance,
   remountProcfs,
   nixBuildLogs,
@@ -418,6 +419,10 @@ in
       DBUS_SESSION_BUS_ADDRESS = "unix:path=%t/bus";
       RUST_BACKTRACE = "1";
       NOOK_GUEST_CHOOSER = lib.mkIf (fileChooser != "host") "1";
+      NOOK_SANDBOX = lib.mkIf (fileChooser == "ask") sandboxName;
+      NOOK_ASK_CHOOSER =
+        lib.mkIf (fileChooser == "ask")
+          "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
     };
     serviceConfig = {
       ExecStart = "${launcher}/bin/nk --portal-bridge unix:path=/run/host/portal-bus";

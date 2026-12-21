@@ -889,7 +889,12 @@ nixosModules = [
 ];
 ```
 
-Guest mode uses the guest session bus for applications. If
+Set `portals.fileChooser = "ask";` to choose Guest, Host or Cancel for
+each request. Enter confirms the focused button and Escape cancels.
+Focus starts on Guest and follows your last explicit choice until the
+instance stops. Only this mode installs the GTK dialog helper.
+
+Guest and Ask use the guest session bus for applications. If
 `hostSessionBus = true;`, the filtered host bus remains available at
 `unix:path=/run/host/session-bus` for explicit connections. Applications
 looking for the host keyring on their default bus may need host mode.

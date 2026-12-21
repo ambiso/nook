@@ -724,6 +724,7 @@ let
               ;
             portals = cfg.portals.enable;
             fileChooser = cfg.portals.fileChooser;
+            sandboxName = name;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
@@ -1132,11 +1133,14 @@ let
                 type = types.enum [
                   "host"
                   "guest"
+                  "ask"
                 ];
                 default = "host";
                 description = ''
                   With portals enabled, use the host picker or try the guest's
-                  configured FileChooser backends first. Guest mode uses the
+                  configured FileChooser backends first. In ask mode a dialog
+                  offers Guest, Host and Cancel. It remembers the last explicit
+                  choice for this instance's session. Guest and ask modes use the
                   guest session bus even with hostSessionBus enabled. Failures
                   are logged inside the guest at $XDG_STATE_HOME/nook/portals.log
                   (normally ~/.local/state/nook/portals.log) before host fallback.

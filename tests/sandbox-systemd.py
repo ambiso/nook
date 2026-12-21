@@ -691,7 +691,7 @@ try:
         as_owner("grep -Fx eu.ambiso.sandbox.profile_direct.main ~/portal-appids")
     )
     cli("stop direct")
-    for profile in ("guest", "guestbus"):
+    for profile in ("guest", "guestbus", "ask", "askbus"):
         cli(
             f"launch {profile} -- timeout 60 python3 {GUEST_CLIENT} {profile} {PORTAL_CLIENT}"
         )

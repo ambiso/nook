@@ -23,14 +23,14 @@ let
     DBusName=org.freedesktop.impl.portal.desktop.guesttest
     Interfaces=org.freedesktop.impl.portal.FileChooser;
   '';
-  guestChooser = hostSessionBus: {
+  guestChooser = fileChooser: hostSessionBus: {
     inherit hostSessionBus;
     audio = false;
     network = false;
     packages = [ portalPython ];
     portals = {
       enable = true;
-      fileChooser = "guest";
+      inherit fileChooser;
     };
     nixosModules = [
       {
@@ -48,6 +48,19 @@ let
           };
         };
       }
+      (
+        { lib, ... }:
+        lib.mkIf (fileChooser == "ask") {
+          systemd.user.services.sandbox-portals.environment.NOOK_ASK_CHOOSER = lib.mkForce (
+            toString (
+              pkgs.writeShellScript "answer-guest" ''
+                echo "$@" >> "$HOME/prompts"
+                echo guest
+              ''
+            )
+          );
+        }
+      )
     ];
   };
   urlHandler = pkgs.makeDesktopItem {
@@ -568,8 +581,10 @@ pkgs.testers.runNixOSTest {
           }
         ];
       };
-      programs.nook.sandboxes.guest = guestChooser false;
-      programs.nook.sandboxes.guestbus = guestChooser true;
+      programs.nook.sandboxes.guest = guestChooser "guest" false;
+      programs.nook.sandboxes.guestbus = guestChooser "guest" true;
+      programs.nook.sandboxes.ask = guestChooser "ask" false;
+      programs.nook.sandboxes.askbus = guestChooser "ask" true;
       programs.nook.sandboxes.direct = {
         portals.enable = true;
         hostSessionBus = true;

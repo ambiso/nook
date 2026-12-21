@@ -1,11 +1,15 @@
 //! A chooser request outlives its method reply. Keep the public handle
 //! stable while trying guest implementations and, if necessary, the host.
+mod ask;
+
 use super::{DESKTOP, Peer, Result, fail_call};
+use ask::{Choice, Focus};
 use dbus::{
     Message, MessageType, Path,
     arg::{PropMap, prop_cast},
     channel::Channel,
 };
+use std::sync::Arc;
 use std::{
     collections::HashMap,
     env, fs,
@@ -46,6 +50,7 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Chooser {
     active: HashMap<String, Pending>,
+    focus: Arc<Focus>,
 }
 
 impl Chooser {
@@ -122,13 +127,28 @@ impl Chooser {
         let mut response = Message::new_signal(path.to_string(), REQUEST, "Response")?;
         response.set_destination(Some(sender.into()));
         let request = Request {
+            focus: self.focus.clone(),
             path: path.clone(),
             call: call.duplicate()?,
             closed,
             host: host.into(),
         };
         thread::Builder::new().spawn(move || {
-            match request.run() {
+            let result = match request.ask() {
+                Ok(Choice::Guest) => request.run(),
+                Ok(Choice::Host) => request.host(),
+                Ok(Choice::Cancel) => {
+                    let _ = tx.send(response.append2(1u32, PropMap::new()));
+                    return;
+                }
+                Err(error) => {
+                    log(format!(
+                        "could not ask where to pick files: {error}, trying host"
+                    ));
+                    request.host()
+                }
+            };
+            match result {
                 Ok(Some(reply)) => response.append_items(&reply.get_items()),
                 Ok(None) => return,
                 Err(error) => {
@@ -154,6 +174,7 @@ impl Chooser {
 }
 
 struct Request {
+    focus: Arc<Focus>,
     path: Path<'static>,
     call: Message,
     closed: Receiver<()>,

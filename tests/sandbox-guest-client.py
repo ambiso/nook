@@ -13,7 +13,7 @@ from gi.repository import GLib
 
 _, profile, host_client = sys.argv
 assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus"
-assert Path("/run/host/session-bus").is_socket() == (profile == "guestbus")
+assert Path("/run/host/session-bus").is_socket() == profile.endswith("bus")
 subprocess.run(
     ["systemctl", "--user", "start", "guest-test-portal.service"], check=True
 )
@@ -120,3 +120,8 @@ preferences.parent.mkdir(parents=True, exist_ok=True)
 preferences.write_text("[preferred]\ndefault=missing\n")
 subprocess.run(command, check=True)
 assert log.read_text().splitlines() == [*lines, fallback]
+if profile.startswith("ask"):
+    assert (home / "prompts").read_text().splitlines() == [
+        f"{profile} {operation} guest"
+        for operation in ["open", "open", "directory", "save"] + ["open"] * 5
+    ]

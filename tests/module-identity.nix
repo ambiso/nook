@@ -125,6 +125,14 @@ let
       // extra;
     }).home-manager.users.alice.programs.nook.sandboxes.dev._container;
   portalTheme = appearanceGuest { };
+  chooserEnvironment =
+    fileChooser:
+    (appearanceGuest {
+      portals = {
+        enable = true;
+        inherit fileChooser;
+      };
+    }).systemd.user.services.sandbox-portals.environment;
   qtTheme = appearanceGuest {
     nixosModules = [
       {
@@ -184,6 +192,12 @@ assert !guest.sandboxes.dev.portals.enable;
 assert guest.sandboxes.dev._warnings == [ ];
 assert portalMigration true;
 assert portalMigration false;
+assert !(chooserEnvironment "host" ? NOOK_ASK_CHOOSER);
+assert !(chooserEnvironment "guest" ? NOOK_ASK_CHOOSER);
+assert
+  (chooserEnvironment "ask").NOOK_ASK_CHOOSER
+  == "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
+assert (chooserEnvironment "ask").NOOK_SANDBOX == "dev";
 # This check forces the guest derivation as well as host unit evaluation: an
 # accidental dependency on nullable NixOS IDs must fail without booting a VM.
 assert lib.any (
