@@ -477,7 +477,7 @@ impl Profile {
         }
         for line in mount_lines {
             let fields: Vec<_> = line.split('\t').collect();
-            if !["ro", "rw", "device", "device-pattern"].contains(&fields[0]) {
+            if !["ro", "rw", "device", "device-pattern", "device-rule"].contains(&fields[0]) {
                 return Err("invalid mount record".into());
             }
             let (source, target) = if versioned && matches!(fields[0], "ro" | "rw") {
@@ -526,6 +526,14 @@ impl Profile {
                 | MountSource::ProfilePath(_)
                 | MountSource::InstancePath(_) => {
                     safe_mount("/managed-volume", target)?;
+                }
+            }
+            if fields[0] == "device-rule" {
+                let rules = crate::device_rules::Rules::parse(
+                    values.get("deviceRules").ok_or("missing device rules")?,
+                )?;
+                if source.path()? != target || !rules.selects(target) {
+                    return Err("device rule has no matching selector".into());
                 }
             }
             if fields[0] == "device-pattern" {

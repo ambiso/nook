@@ -37,7 +37,7 @@ sha2 = "0.11.3"
 signal-hook = "0.3"
 tempfile = "3"
 unicode-width = "0.2"
-xterm-query = "0.6"
+udev = { version = "0.9", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
@@ -46,3 +46,7 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The fuzz targets' checks (directory_completion::fuzz_checks) for fuzz/; the
 # tests run them on the seeds without it.
 fuzz-checks = []
+
+# Keep ratatui and nk on the same event reader for delayed OSC replies.
+[patch.crates-io]
+crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }

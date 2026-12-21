@@ -2,6 +2,7 @@ use crate::{
     config::{
         Mount, MountSource, Profile, Result, safe_mount, valid_instance, valid_invocation_id,
     },
+    device_rules::{Access, Rules},
     directory_completion, host_paths,
 };
 use std::{
@@ -287,6 +288,9 @@ fn supervisor_identity(profile: &Profile) -> Result<String> {
             .get("resourceLimits")
             .map_or("", String::as_str),
     );
+    if let Some(rules) = profile.values.get("deviceRules") {
+        append(&mut supervisor_identity, "deviceRules", rules);
+    }
     Ok(supervisor_identity)
 }
 
@@ -360,6 +364,34 @@ mod reload_tests {
         )
         .unwrap();
         Profile::load(root).unwrap()
+    }
+
+    #[test]
+    fn device_rule_mounts_require_a_matching_policy_and_track_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        write_profile(dir);
+        fs::write(dir.join("mounts"), "device-rule\t/dev/input\t/dev/input\n").unwrap();
+        assert!(Profile::load(dir).is_err());
+        let manifest = fs::read_to_string(dir.join("profile")).unwrap();
+        let policy = r#"[{"subsystem":"input","access":"read","properties":{}}]"#;
+        fs::write(
+            dir.join("profile"),
+            format!("{manifest}deviceRules\t{policy}\n"),
+        )
+        .unwrap();
+        let mut profile = Profile::load(dir).unwrap();
+        let identity = supervisor_identity(&profile).unwrap();
+        profile
+            .values
+            .insert("deviceRules".into(), policy.replace("read", "read-write"));
+        assert_ne!(identity, supervisor_identity(&profile).unwrap());
+        fs::write(
+            dir.join("mounts"),
+            "device-rule\t/dev/bus/usb\t/dev/bus/usb\n",
+        )
+        .unwrap();
+        assert!(Profile::load(dir).is_err());
     }
 
     #[test]
@@ -998,7 +1030,13 @@ fn validate_and_order_mounts(mounts: &mut [Mount]) -> Result<()> {
     });
     Ok(())
 }
-fn clone_devices(profile: &Profile, source: &Path, destination: &Path, depth: usize) -> Result<()> {
+fn clone_devices(
+    profile: &Profile,
+    source: &Path,
+    destination: &Path,
+    depth: usize,
+    rules: Option<&Rules>,
+) -> Result<()> {
     if depth > 5 {
         return Err("device directory nesting exceeds limit".into());
     }
@@ -1010,7 +1048,7 @@ fn clone_devices(profile: &Profile, source: &Path, destination: &Path, depth: us
         for entry in fs::read_dir(source)? {
             let e = entry?;
             let target = destination.join(e.file_name());
-            if clone_devices(profile, &e.path(), &target, depth + 1).is_err() {
+            if clone_devices(profile, &e.path(), &target, depth + 1, rules).is_err() {
                 remove_device_clone(&target)?;
             }
         }
@@ -1021,24 +1059,34 @@ fn clone_devices(profile: &Profile, source: &Path, destination: &Path, depth: us
             }
         }
     } else if meta.file_type().is_char_device() {
-        let file = pin(profile, source, true)?;
+        let access = match rules {
+            Some(rules) => rules
+                .access(source, meta.rdev())
+                .ok_or("device not selected")?,
+            None => Access::ReadWrite,
+        };
+        let file = pin(profile, source, access == Access::ReadWrite)?;
         let actual = file.metadata()?;
-        if !actual.file_type().is_char_device() {
-            return Err("device changed type".into());
+        if !actual.file_type().is_char_device()
+            || actual.dev() != meta.dev()
+            || actual.ino() != meta.ino()
+        {
+            return Err("device changed while selecting it".into());
         }
         if fs::symlink_metadata(destination).is_ok_and(|meta| meta.rdev() != actual.rdev()) {
             remove_device_clone(destination)?;
         }
         if !destination.exists() {
-            mknod(
-                destination,
-                SFlag::S_IFCHR,
-                Mode::S_IRUSR | Mode::S_IWUSR,
-                actual.rdev(),
-            )?;
+            mknod(destination, SFlag::S_IFCHR, Mode::empty(), actual.rdev())?;
         }
-        own(destination, profile.host_uid()?, profile.host_gid()?)?;
-        fs::set_permissions(destination, fs::Permissions::from_mode(0o600))?;
+        // A guest-owned 0400 node could be chmod'ed back to 0600. Host root
+        // is unmapped in the guest; only the owner's group gets read access.
+        let (uid, mode) = match access {
+            Access::Read => (0, 0o040),
+            Access::ReadWrite => (profile.host_uid()?, 0o600),
+        };
+        own(destination, uid, profile.host_gid()?)?;
+        fs::set_permissions(destination, fs::Permissions::from_mode(mode))?;
     } else {
         return Err("only character devices and device directories can be forwarded".into());
     }
@@ -1072,6 +1120,7 @@ struct DeviceSource {
     source: PathBuf,
     destination: PathBuf,
     pattern: bool,
+    rules: Option<Rules>,
 }
 
 impl DeviceSource {
@@ -1095,7 +1144,15 @@ impl DeviceSource {
 
     fn refresh(&self, profile: &Profile) -> Result<()> {
         if !self.pattern {
-            if clone_devices(profile, &self.source, &self.destination, 0).is_err() {
+            if clone_devices(
+                profile,
+                &self.source,
+                &self.destination,
+                0,
+                self.rules.as_ref(),
+            )
+            .is_err()
+            {
                 self.revoke()?;
             }
             return Ok(());
@@ -1121,7 +1178,7 @@ impl DeviceSource {
             }
             let name = source.file_name().ok_or("device has no filename")?;
             let target = self.destination.join(name);
-            if clone_devices(profile, &source, &target, 0).is_ok() {
+            if clone_devices(profile, &source, &target, 0, self.rules.as_ref()).is_ok() {
                 permitted.insert(name.to_owned());
             }
         }
@@ -1682,11 +1739,15 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     prepare_nested_mountpoints(profile, &mounts)?;
     let mut devices = Vec::new();
     for (i, bind) in mounts.iter().enumerate() {
-        if bind.mode == "device-pattern" {
+        let rules = (bind.mode == "device-rule")
+            .then(|| Rules::parse(profile.get("deviceRules")?))
+            .transpose()?;
+        if bind.mode == "device-pattern" || (rules.is_some() && bind.target == "/dev/hidraw*") {
             let selection = DeviceSource {
                 source: PathBuf::from(bind.source.path()?),
                 destination: stage.join(format!("device-patterns-{i}")),
                 pattern: true,
+                rules,
             };
             fs::create_dir_all(&selection.destination)?;
             selection.refresh(profile)?;
@@ -1707,7 +1768,7 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
             devices.push(selection);
             continue;
         }
-        if bind.mode == "device" {
+        if bind.mode == "device" || rules.is_some() {
             // nspawn supplies shared virtual devices with their required modes.
             // Replacing /dev/null with an owner-only clone breaks guest system
             // services running under other UIDs.
@@ -1732,7 +1793,13 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
             if deferred_directory {
                 fs::create_dir_all(&cloned)?;
             }
-            if let Err(error) = clone_devices(profile, Path::new(bind.source.path()?), &cloned, 0) {
+            if let Err(error) = clone_devices(
+                profile,
+                Path::new(bind.source.path()?),
+                &cloned,
+                0,
+                rules.as_ref(),
+            ) {
                 // Explicit device lists can include hardware whose ACLs are
                 // unavailable in this session. Forward only accessible nodes;
                 // lack of access must not prevent the whole sandbox booting.
@@ -1745,6 +1812,7 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
                 continue;
             }
             let mut clone = bind.clone();
+            clone.mode = "device".into();
             clone.source = MountSource::Path(cloned.to_string_lossy().into());
             stage_mount(
                 profile,
@@ -1759,6 +1827,7 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
                 source: PathBuf::from(bind.source.path()?),
                 destination: cloned,
                 pattern: false,
+                rules,
             });
         } else {
             stage_mount(
