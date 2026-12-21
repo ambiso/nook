@@ -24,6 +24,15 @@ args = parser.parse_args()
 if args.host_bus is None:
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp)
+        # Nix builds have no /etc/dbus-1/session.conf. Exclude activation
+        # directories so only the test's own services can answer.
+        config = Path(tmp) / "session.conf"
+        config.write_text(
+            "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>"
+            '<auth>EXTERNAL</auth><policy context="default">'
+            '<allow send_destination="*"/><allow receive_sender="*"/>'
+            '<allow own="*"/></policy></busconfig>'
+        )
         for key in (
             "CONFIG_HOME",
             "DATA_HOME",
@@ -35,10 +44,12 @@ if args.host_bus is None:
         result = subprocess.run(
             [
                 "dbus-run-session",
+                "--config-file",
+                str(config),
                 "--",
                 "sh",
                 "-c",
-                'exec dbus-run-session -- "$@" --host-bus "$DBUS_SESSION_BUS_ADDRESS"',
+                'exec dbus-run-session --config-file "$HOME/session.conf" -- "$@" --host-bus "$DBUS_SESSION_BUS_ADDRESS"',
                 "sh",
                 sys.executable,
                 *sys.argv,
