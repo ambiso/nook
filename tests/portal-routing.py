@@ -211,6 +211,7 @@ def check():
     client.call_blocking(owner, handle, request, "Close", "", (), timeout=2)
     wait(lambda: closed == [handle])
     choose("directory", action="directory", directory=True)
+    choose("directories", action="directories", directory=True, multiple=True)
     choose("save", "SaveFile", "save", current_name="日本語.txt")
     choose(
         "many",

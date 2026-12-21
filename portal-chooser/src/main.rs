@@ -10,6 +10,7 @@ fn main() -> Result<(), String> {
     let action = match operation.as_str() {
         "open" => "open a file",
         "directory" => "choose a folder",
+        "directories" => "choose folders",
         "save" => "save a file",
         "files" => "open files",
         "save-files" => "save files",

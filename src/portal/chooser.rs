@@ -3,13 +3,12 @@
 mod ask;
 
 use super::{DESKTOP, Peer, Result, fail_call};
-use ask::{Choice, Focus};
+use ask::Choice;
 use dbus::{
     Message, MessageType, Path,
     arg::{PropMap, prop_cast},
     channel::Channel,
 };
-use std::sync::Arc;
 use std::{
     collections::HashMap,
     env, fs,
@@ -50,7 +49,6 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Chooser {
     active: HashMap<String, Pending>,
-    focus: Arc<Focus>,
 }
 
 impl Chooser {
@@ -127,7 +125,6 @@ impl Chooser {
         let mut response = Message::new_signal(path.to_string(), REQUEST, "Response")?;
         response.set_destination(Some(sender.into()));
         let request = Request {
-            focus: self.focus.clone(),
             path: path.clone(),
             call: call.duplicate()?,
             closed,
@@ -174,7 +171,6 @@ impl Chooser {
 }
 
 struct Request {
-    focus: Arc<Focus>,
     path: Path<'static>,
     call: Message,
     closed: Receiver<()>,
