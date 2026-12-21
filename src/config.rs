@@ -28,6 +28,9 @@ pub const RUNTIME_ENVIRONMENT_NAMES: &[&str] = &[
     "DBUS_SYSTEM_BUS_ADDRESS",
     "NOOK_FORWARDED_ENVIRONMENT",
     "NOOK_ENTRY_DIRECTORY",
+    // The program resume token belongs to the host terminal: whoever holds it
+    // can register commands that run as the owner on the host.
+    "OSC7577_TOKEN",
 ];
 
 pub fn valid_forwarded_environment_assignment(assignment: &str, allowed_names: &[String]) -> bool {
@@ -493,7 +496,7 @@ impl Profile {
         }
         for line in mount_lines {
             let fields: Vec<_> = line.split('\t').collect();
-            if !["ro", "rw", "device", "device-pattern"].contains(&fields[0]) {
+            if !["ro", "rw", "device", "device-pattern", "device-rule"].contains(&fields[0]) {
                 return Err("invalid mount record".into());
             }
             let (source, target) = if versioned && matches!(fields[0], "ro" | "rw") {
@@ -554,6 +557,14 @@ impl Profile {
                 | MountSource::ProfilePath(_)
                 | MountSource::InstancePath(_) => {
                     safe_mount("/managed-volume", target)?;
+                }
+            }
+            if fields[0] == "device-rule" {
+                let rules = crate::device_rules::Rules::parse(
+                    values.get("deviceRules").ok_or("missing device rules")?,
+                )?;
+                if source.path()? != target || !rules.selects(target) {
+                    return Err("device rule has no matching selector".into());
                 }
             }
             if fields[0] == "device-pattern" {
@@ -1016,6 +1027,7 @@ mod tests {
             "PATH",
             "DISPLAY",
             "NOOK_FORWARDED_ENVIRONMENT",
+            "OSC7577_TOKEN",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -1027,6 +1039,7 @@ mod tests {
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
             "DISPLAY=:0",
             "NOOK_FORWARDED_ENVIRONMENT=PATH",
+            "OSC7577_TOKEN=abcdefghijklmnopqrstuv",
             "XDG_CURRENT_DESKTOP=",
             "XDG_CURRENT_DESKTOP=GNOME\nPATH=/host/bin",
         ] {

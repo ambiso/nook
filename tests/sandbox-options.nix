@@ -72,6 +72,29 @@ let
 
   host = evaluate true {
     steam = sandbox // {
+      deviceRules = [
+        {
+          subsystem = "input";
+          properties.ID_INPUT_JOYSTICK = "1";
+        }
+        {
+          subsystem = "input";
+          vendor = "1234";
+          product = "abcd";
+          access = "read-write";
+        }
+        {
+          subsystem = "hidraw";
+          vendor = "6603";
+          product = "1007";
+          interface = "00";
+        }
+        {
+          subsystem = "usb";
+          vendor = "1234";
+          product = "5678";
+        }
+      ];
       ports.udp = [ 50509 ];
     };
     # Two definitions merge into the list; a port both name is forwarded once.
@@ -173,6 +196,9 @@ assert
   ];
 assert sandboxes.plain.networkArgs == [ ];
 assert refusesPortZero;
+assert sandboxes.plain.deviceRules == [ ];
+assert (builtins.head sandboxes.steam.deviceRules).access == "read";
+assert sandboxes.steam._container.systemd.services ? sandbox-device-links;
 assert sandboxes.plain.warnings == [ "custom warning" ];
 assert refusesHostCache;
 pkgs.runCommand "sandbox-options" { } ''
@@ -186,6 +212,12 @@ pkgs.runCommand "sandbox-options" { } ''
     rw	instance	volumes/data	/data
     ro	instance	volumes/nix	/nix-instance	cache
     rw	profile	volumes/store	/store	cache
+  ''}
+  grep -F 'deviceRules' ${sandboxes.steam._profile}/profile | grep -F '"interface":"00"'
+  grep '^device-rule' ${sandboxes.steam._profile}/mounts | diff -u - ${pkgs.writeText "expected-devices" ''
+    device-rule	/dev/input	/dev/input
+    device-rule	/dev/hidraw*	/dev/hidraw*
+    device-rule	/dev/bus/usb	/dev/bus/usb
   ''}
   touch $out
 ''

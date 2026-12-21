@@ -25,6 +25,7 @@ pub(crate) fn run(
     guest_uid: u32,
     entry: &str,
     args: &[String],
+    landlock: crate::landlock::Mode,
 ) -> Result<i32> {
     // systemd-run --machine --pty also uses OpenMachinePTY, but never tells
     // machined which user will open the slave. Get the same PTY and set its
@@ -81,6 +82,14 @@ pub(crate) fn run(
     let forwarded = (|| {
         let pid = Pid::from_raw(child.id().try_into()?).ok_or("missing systemd-run PID")?;
         let exited = pidfd_open(pid, PidfdFlags::empty())?;
+        // From here on the relay needs only its descriptors. It must still
+        // signal systemd-run, which started outside the restriction.
+        crate::landlock::restrict(
+            crate::landlock::Rules::default(),
+            crate::landlock::Target::Process,
+            landlock,
+            "the entry terminal forwarder",
+        )?;
         forward(
             &master,
             input.as_fd(),

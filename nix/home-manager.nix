@@ -17,6 +17,48 @@ let
       lib.attrByPath [ "users" "users" homeConfig.home.username "uid" ] null osConfig;
   hostTimeZone = outer.host.timeZone;
   launcher = outer.package;
+  # Interface numbers identify a single HID interface, never a whole USB device.
+  devicePaths = {
+    input = "/dev/input";
+    hidraw = "/dev/hidraw*";
+    usb = "/dev/bus/usb";
+  };
+  deviceRuleType = types.submodule {
+    options = {
+      subsystem = lib.mkOption {
+        type = types.enum (builtins.attrNames devicePaths);
+        description = "Forward gamepad input nodes, raw HID interfaces or whole USB devices.";
+      };
+      properties = lib.mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Exact udev property matches, all required.";
+      };
+      vendor = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{4}");
+        default = null;
+        description = "USB vendor ID in hexadecimal.";
+      };
+      product = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{4}");
+        default = null;
+        description = "USB product ID in hexadecimal.";
+      };
+      interface = lib.mkOption {
+        type = types.nullOr (types.strMatching "[0-9a-fA-F]{2}");
+        default = null;
+        description = "USB interface number in hexadecimal for an input or hidraw node.";
+      };
+      access = lib.mkOption {
+        type = types.enum [
+          "read"
+          "read-write"
+        ];
+        default = "read";
+        description = "Allow reads only or also writes, subject to the host owner's permissions.";
+      };
+    };
+  };
   desktopEnvironmentVariables = [
     "XDG_CURRENT_DESKTOP"
     "XDG_SESSION_DESKTOP"
@@ -45,6 +87,9 @@ let
     "DBUS_SYSTEM_BUS_ADDRESS"
     "NOOK_FORWARDED_ENVIRONMENT"
     "NOOK_ENTRY_DIRECTORY"
+    # The program resume token belongs to the host terminal: whoever holds it
+    # can register commands that run as the owner on the host.
+    "OSC7577_TOKEN"
   ];
   resourceLimitNames = [
     "CPU"
@@ -537,6 +582,18 @@ let
         exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect \
           --slice=app.slice --expand-environment=no -- "$@"
       '';
+      # The entry script already handled --prefer-cwd with its usual fallback.
+      # Only a strict --cwd reaches this launcher as a nonempty directory.
+      resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
+        set -u
+        directory=$1
+        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
+          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
+          exit 1
+        fi
+        exec ${lib.getExe shellPackage}
+      '';
+
       # Launch a desktop entry by its ID, resolved inside the guest like any
       # XDG launcher would: the user's data home first, then the data dirs,
       # which include the running generation's per-user profile. Only the ID
@@ -689,8 +746,9 @@ let
               remountProcfs
               nixBuildLogs
               dnsSearch
-              devicePatterns
               ;
+            devicePatterns =
+              cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
             inherit hostTimeZone;
             inherit launcher;
@@ -817,9 +875,21 @@ let
             );
             portalAppId = "eu.ambiso.sandbox.profile_${lib.replaceStrings [ "-" ] [ "_" ] name}";
           }
+          // lib.optionalAttrs (cfg.deviceRules != [ ]) {
+            deviceRules = builtins.toJSON cfg.deviceRules;
+          }
+          // lib.optionalAttrs cfg.resume {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            resume = 1;
+            resumeLauncher = resumeLauncher;
+          }
           // lib.optionalAttrs cfg.directoryCompletion {
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
+          }
+          // lib.optionalAttrs (outer.landlock == "required") {
+            # Only then: the default keeps every manifest unchanged.
+            landlock = "required";
           }
           // lib.optionalAttrs outer.hostIntegration.enable {
             # These values are only used by the standalone host install preview.
@@ -828,6 +898,21 @@ let
             startX = if cfg.startX then 1 else 0;
           }
         )
+      );
+      ruleSubsystems = lib.unique (
+        map (
+          rule:
+          if rule.subsystem == "usb" && rule.interface != null then
+            throw "nook: ${name}: a USB device node grants all interfaces, use hidraw for an interface"
+          else if
+            rule.subsystem != "input" && rule.properties == { } && (rule.vendor == null || rule.product == null)
+          then
+            throw "nook: ${name}: deviceRules require USB vendor and product or udev properties"
+          else if lib.elem devicePaths.${rule.subsystem} (cfg.devices ++ cfg.devicePatterns) then
+            throw "nook: ${name}: remove the broad ${devicePaths.${rule.subsystem}} grant before using deviceRules"
+          else
+            rule.subsystem
+        ) cfg.deviceRules
       );
       mountFile = pkgs.writeText "sandbox-mounts-${name}" (
         "nook-mounts-v2\n"
@@ -840,6 +925,13 @@ let
         + lib.concatMapStrings (path: "device\t${path}\t${path}\n") (
           lib.unique (lib.optionals cfg.gpu [ "/dev/dri" ] ++ cfg.devices)
         )
+        + lib.concatMapStrings (
+          subsystem:
+          let
+            path = devicePaths.${subsystem};
+          in
+          "device-rule\t${path}\t${path}\n"
+        ) ruleSubsystems
         + lib.concatMapStrings (pattern: "device-pattern\t${pattern}\t${pattern}\n") cfg.devicePatterns
       );
       profile = pkgs.runCommand "sandbox-profile-${name}" { } ''
@@ -984,6 +1076,17 @@ let
           type = types.str;
           default = "";
           description = "Append to the displayed application name while preserving its desktop ID.";
+        };
+        resume = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Let terminals that implement the program resume protocol
+            (OSC 7577) restore interactive shells after a restart. Both the
+            current and running profiles must enable resume for `nk` to
+            register a shell. `nk resume` accepts no commands. When disabled,
+            this sandbox refuses restore requests and sends no new reports.
+          '';
         };
         exportDesktopEntries = lib.mkOption {
           type = types.bool;
@@ -1130,6 +1233,15 @@ let
           default = [ ];
           example = [ "/dev/kvm" ];
           description = "Host character devices or device directories to forward when accessible to the owner. Add /dev/kvm to allow hardware-accelerated virtual machines.";
+        };
+        deviceRules = lib.mkOption {
+          type = types.listOf deviceRuleType;
+          default = [ ];
+          description = ''
+            Select hotplug devices by udev properties or USB identity. Input rules
+            require ID_INPUT_JOYSTICK=1 and exclude keyboards and pointers.
+            Rules are additive. Remove broader grants from devices and devicePatterns.
+          '';
         };
         devicePatterns = lib.mkOption {
           type = types.listOf types.str;
@@ -1406,6 +1518,31 @@ in
     hostIntegration.enable = lib.mkEnableOption ''
       authenticated installation of Nook host units from standalone Home Manager
     '';
+    landlock = lib.mkOption {
+      type = types.enum [
+        "best-effort"
+        "required"
+      ];
+      default = "best-effort";
+      description = ''
+        Whether the host helpers that handle guest data must run under
+        Landlock. These are the desktop entry sync, instance deletion, the
+        entry terminal forwarder and the selector's directory completion
+        reader. Each gives up all other file, network and IPC access before
+        it touches guest data, as far as the running kernel's Landlock ABI
+        allows: TCP needs ABI 4 (Linux 6.7), abstract UNIX sockets ABI 6
+        (Linux 6.12), pathname UNIX sockets ABI 9 (Linux 7.1) and UDP ABI 10
+        (Linux 7.2).
+
+        With `"best-effort"`, a helper runs without the restriction when the
+        kernel lacks Landlock or has it disabled, and says so on standard
+        error. With `"required"`, it fails instead. `"required"` does not
+        require a newer ABI: on an older kernel, the helper runs with the
+        denials that kernel knows. Check that
+        {file}`/sys/kernel/security/lsm` lists `landlock` before choosing
+        `"required"`.
+      '';
+    };
     sandboxes = lib.mkOption {
       type = types.attrsOf profileType;
       default = { };

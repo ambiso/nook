@@ -17,6 +17,7 @@ name = "nk"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 colored_json = "5"
@@ -24,6 +25,7 @@ crossterm = "0.29"
 dbus = { version = "0.9", features = ["stdfd"] }
 glob = "0.3"
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+landlock = "0.4.8"
 nix = { version = "0.31", features = ["fs", "user", "signal", "mount"] }
 palette = { version = "0.7", default-features = false, features = ["libm"] }
 png = { version = "0.18", default-features = false }
@@ -31,10 +33,11 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "pty", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11.3"
 signal-hook = "0.3"
 tempfile = "3"
 unicode-width = "0.2"
-xterm-query = "0.6"
+udev = { version = "0.9", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
@@ -43,3 +46,7 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # The fuzz targets' checks (directory_completion::fuzz_checks) for fuzz/; the
 # tests run them on the seeds without it.
 fuzz-checks = []
+
+# Keep ratatui and nk on the same event reader for delayed OSC replies.
+[patch.crates-io]
+crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }

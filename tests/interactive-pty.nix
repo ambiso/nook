@@ -16,6 +16,8 @@ pkgs.testers.runNixOSTest {
       home.stateVersion = "26.05";
       programs.nook = {
         enable = true;
+        # The terminal forwarder fails instead of running without Landlock.
+        landlock = "required";
         guest.uid = 1234;
         sandboxes.check = {
           stateDirectory = ".sandbox/check";

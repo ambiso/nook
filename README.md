@@ -96,7 +96,13 @@ default. Each GUI profile installs an application entry in your desktop launcher
 ```nix
 { pkgs, lib, ... }:
 let
-  controllers = [ "/dev/input" "/dev/uinput" "/dev/bus/usb" ];
+  controllers = [
+    {
+      subsystem = "input";
+      properties.ID_INPUT_JOYSTICK = "1";
+      access = "read-write"; # Rumble and other supported controller events
+    }
+  ];
 in
 {
   programs.nook = {
@@ -146,8 +152,7 @@ in
       exportDesktopEntries = true;
       startX = true;
       portals = true;
-      devices = controllers;
-      devicePatterns = [ "/dev/hidraw*" ];
+      deviceRules = controllers;
     };
     sandboxes.heroic = {
       packages = [ pkgs.heroic ];
@@ -155,8 +160,7 @@ in
       desktopFile = "com.heroicgameslauncher.hgl.desktop";
       startX = true;
       portals = true;
-      devices = controllers;
-      devicePatterns = [ "/dev/hidraw*" ];
+      deviceRules = controllers;
     };
     sandboxes.signal = {
       packages = [ pkgs.signal-desktop ];
@@ -171,8 +175,9 @@ in
 ```
 
 Steam and Heroic use private Xwayland for games; they do not receive the host's
-X11 socket. Controller access includes the selected USB and input devices, so
-trim those lists to suit your hardware. Signal's secrets policy allows it to
+X11 socket. The [controller rules](#selective-device-forwarding) allow physical
+gamepads with rumble. Steam Input features that create virtual devices may
+be unavailable. Signal's secrets policy allows it to
 use the host keyring. Remove it and disable `hostSessionBus` if that access is
 unwanted. These examples keep app data in each profile's own home. Moving an
 existing installation's data requires copying it or adding an explicit mount.
@@ -757,6 +762,76 @@ deletion is not transactional. Bind-mount sources outside the instance's saved
 directory are left alone. Main instances belong to their Nix profile and cannot be
 deleted this way; ephemeral homes disappear when stopped.
 
+### Terminal status
+
+Terminals that track several programs at once, such as
+[Rex](https://www.superlogical.com/rex/docs/build/program-status), learn what a
+program is doing through the program status protocol (OSC 7501). `nk` reports
+an instance it starts as working, `Starting dev main`, and removes that report
+once the instance runs. When `nk` fails before it hands over to the
+instance, such as when the instance doesn't start, it leaves an error with
+the message, so the terminal can keep showing it after `nk` has exited. A
+refused entry, such as cancelled authentication, and a failing command inside
+the sandbox end with their exit status and leave no error.
+Programs inside the sandbox that report for themselves reach the terminal
+unchanged. Terminals without the protocol ignore the reports.
+
+### Resuming after a terminal restart
+
+Terminals that implement the
+[program resume protocol](https://www.superlogical.com/rex/docs/build/program-resume)
+(OSC 7577), such as Rex, can bring a sandbox session back after they restart.
+It is off by default; turn it on per sandbox:
+
+```nix
+programs.nook.sandboxes.dev.resume = true;
+```
+
+When `nk` starts an interactive shell in such a sandbox (`nk shell dev`, or
+`nk launch dev` without a command) on a terminal that gave it a resume token,
+it reports `nk resume -v1 dev main` with the directory policy described below.
+Both stdin and stdout must be terminals. The current profile and the running
+instance must both have resume enabled. Disabling it stops new reports
+immediately. Enabling it for an older instance requires a restart or reload.
+
+When the shell exits normally, `nk` withdraws the report. The record survives
+a terminal closure, a stopped main or named instance, or a session ended by
+SIGHUP, SIGTERM or SIGKILL. A stopped ephemeral instance cannot come back, so
+`nk` withdraws that record. It learns of a signal in the guest only from the exit
+status, 128 plus the signal's number, so it cannot tell a shell killed that
+way from one that exits with 129, 137 or 143 itself: `exit` right after a
+command killed by SIGTERM keeps the session too.
+Commands (`nk launch dev -- make`) are never reported: the terminal would run
+them again after a restart, and one interrupted by closing the terminal may
+not be safe to run twice. Shells started with arguments and desktop launchers
+are not reported either.
+
+`nk resume` restores interactive shells only. Terminals save this command,
+so each released version keeps its argument format.
+
+```sh
+nk resume -v1 PROFILE INSTANCE [--cwd DIR | --prefer-cwd DIR]
+```
+
+- `INSTANCE` is `main`, `n-NAME` or `e-ID`. A stopped main or named instance
+  is started; a named one comes back only while its saved home exists, an
+  ephemeral one only while it still runs.
+- `--cwd` requires the specified absolute guest directory to exist. Nook uses
+  this for a working directory translated from the host.
+- `--prefer-cwd` is for shells only. A saved entry directory or a directory
+  specified with `nk launch --cwd` or `nk shell --cwd` can be missing. Only
+  the guest knows whether it entered that directory. On each restore it
+  tries the same absolute path and falls back to home with a warning.
+- Without either option, the session starts in the guest home. Changes to
+  the saved entry directory and the host working directory do not apply.
+- Use `nk launch PROFILE -- COMMAND …` to run a command explicitly.
+  `nk resume` rejects commands and unknown versions.
+
+The token stays with `nk` on the host. Whoever holds it can register commands
+that the terminal later runs as you, so Nook never passes it into a sandbox:
+`hostEnvironment` and `environment` refuse `OSC7577_TOKEN`. Programs inside
+the sandbox cannot register commands of their own.
+
 ### Volumes and host directories
 
 Use `mounts` when an application needs storage outside its sandbox home. A
@@ -859,7 +934,8 @@ Only Wayland is forwarded from the host display. `startX = true` starts a privat
 [`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite) inside
 each instance; the host's X11 sockets are not exposed.
 GPU and audio access are enabled by default and can be disabled with `gpu` and
-`audio`. Other devices are selected with `devices` or `devicePatterns`.
+`audio`. Other devices are selected with `devices`, `devicePatterns` or
+[`deviceRules`](#selective-device-forwarding).
 The commented CUDA entries show device forwarding only. CUDA also needs
 NVIDIA user-space driver libraries compatible with the host driver, plus the
 CUDA libraries required by the application; see
@@ -904,6 +980,51 @@ to. Use `network = false` to disable network access. See
 [architecture and configuration](docs/architecture.md) for the D-Bus policies,
 storage model, permissions, and troubleshooting commands.
 
+### Selective device forwarding
+
+Use `deviceRules` for trusted peripherals. For example, to give a development
+sandbox access to the vendor interface of a composite USB device while leaving
+its keyboard interface out of the sandbox:
+
+```nix
+programs.nook.sandboxes.dev.deviceRules = [
+  {
+    subsystem = "hidraw";
+    vendor = "6603";
+    product = "1007";
+    interface = "00";
+    access = "read-write";
+  }
+];
+```
+
+- `input` selects `/dev/input/event*` and `js*` nodes classified by host udev
+  as joysticks. Nook excludes keyboard and pointer classifications, relative
+  motion and key codes outside the controller button ranges. Some controllers
+  with extra media keys will therefore be skipped.
+- `hidraw` selects `/dev/hidraw*` nodes. Use the USB interface number to
+  distinguish interfaces on the same device.
+- `usb` selects whole devices under `/dev/bus/usb`. This grants access to
+  **all** interfaces, so the `interface` option is rejected.
+
+For `hidraw` and `usb`, specify both four-digit hexadecimal USB IDs or a
+nonempty set of exact `properties` matches. Inspect properties with
+`udevadm info --query=property --name=/dev/hidraw0`. All fields within one
+rule must match. Grants add up across rules and other device options, so
+remove broader device paths and patterns first.
+
+Access defaults to `"read"`. Use `"read-write"` for output such as rumble.
+The owner must already have the requested host permissions. Nook checks
+devices at startup and periodically for hotplug and permission changes.
+Restart running instances after changing rules. Removing a node does not
+close open descriptors, and device numbers can be reused between scans.
+
+These are real host devices. Writable event nodes can send supported events
+to host applications. Granting `/dev/uinput` separately allows creating
+virtual keyboards and mice on the host. Read access can still allow
+device-specific ioctls. A rule limits guest access to nodes, but does not
+authenticate hardware or prevent the host from using other interfaces.
+
 ## Security
 
 You are responsible for the code you run and the access you give it. Shared
@@ -913,6 +1034,13 @@ by the compositor, potentially including clipboard, screen-capture and desktop
 control protocols. Direct audio sockets rely on the host PipeWire/PulseAudio
 policy. Configuration and environment values are stored in the world-readable
 Nix store and must not contain secrets.
+
+Host helpers that read guest data, such as the desktop entry sync and
+instance deletion, restrict themselves with Landlock before they touch it.
+Set `programs.nook.landlock = "required"` to make them fail on kernels
+without Landlock instead of running unrestricted. What they deny depends on
+the running kernel's Landlock ABI, also with `"required"`; see
+[architecture](docs/architecture.md#landlock-for-host-helpers).
 
 Instances share the host kernel, and Nook does not currently install CPU,
 memory, I/O or process ceilings for them. Treat hostile workloads as capable of

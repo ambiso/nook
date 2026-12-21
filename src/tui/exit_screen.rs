@@ -7,14 +7,9 @@ use crossterm::{
     style::Stylize,
     terminal,
 };
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    io::{Errno, read},
-};
 use std::{
     io::{self, Write},
-    os::fd::AsFd,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Undo terminal modes a guest program may have left on, for example when it
@@ -96,37 +91,11 @@ fn alternate_screen(replies: &[u8]) -> Option<AlternateScreen> {
 fn ask_alternate_screen(output: &mut impl Write) -> io::Result<AlternateScreen> {
     write!(output, "{QUERY}")?;
     output.flush()?;
-    let input = io::stdin();
-    let input = input.as_fd();
-    let deadline = Instant::now() + QUERY_TIMEOUT;
     let mut replies = [0; QUERY_LIMIT];
-    let mut used = 0;
-    while used < replies.len() {
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        let Ok(timeout) = Timespec::try_from(left) else {
-            break;
-        };
-        match poll(&mut [PollFd::new(&input, PollFlags::IN)], Some(&timeout)) {
-            Ok(0) => break,
-            Ok(_) => (),
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-        match read(input, &mut replies[used..]) {
-            Ok(0) => break,
-            Ok(count) => {
-                used += count;
-                if let Some(state) = alternate_screen(&replies[..used]) {
-                    return Ok(state);
-                }
-            }
-            Err(Errno::INTR | Errno::AGAIN) => (),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(AlternateScreen::Unknown)
+    let used = super::read_terminal_reply(&mut replies, QUERY_TIMEOUT, |bytes| {
+        alternate_screen(bytes).is_some()
+    })?;
+    Ok(alternate_screen(&replies[..used]).unwrap_or(AlternateScreen::Unknown))
 }
 
 const HINT: &str = "Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit";

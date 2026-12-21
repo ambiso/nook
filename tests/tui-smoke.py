@@ -197,7 +197,14 @@ def main():
         # Test the default behavior and ANSI colors regardless of the host shell.
         environment.pop("NOOK_STAY", None)
         environment.pop("NO_COLOR", None)
+        # Color replies share stdin with real keys. A leaked "c" opens the
+        # directory prompt and "/" starts search. Only j and Enter should act.
+        osc = "\x1b]11;?\x07"
+        color = b"\x1b]11;rgb:1c1c/cccc/0000\x1b\\"
         cases = [
+            ([(osc, b"j" + color + b"\r")], names[0], "n-saved"),
+            ([("Nook", color + b"j\r")], names[0], "n-saved"),
+            ([(osc, color[:3]), ("Nook", color[3:] + b"j\r")], names[0], "n-saved"),
             ([("Nook", b"n"), ("template:", b"project\r")], names[0], "n-project"),
             ([("Nook", b"j\r")], names[0], "n-saved"),
             (

@@ -106,9 +106,8 @@ devices, network and proxy setup, host access, persistent-home placement, and
 other launch-time settings cannot be changed live; Nook refuses the reload and
 logs `restart required`, but does not fail the host configuration switch. The
 instance keeps its pinned generation until it is stopped and launched again.
-Compatibility compares the actual parsed values,
-including ordinary binds, device lines, and device-pattern lines, rather than
-hashes. Guest UID/GID, home, and portal app identity also belong to that contract;
+Compatibility checks include ordinary binds, device paths, patterns and the
+full device rule policy. Guest UID/GID, home, and portal app identity also belong to that contract;
 entry commands, environment, system, and activation paths may change in place.
 Restarting `systemd-machined` or removing a profile from the next configuration
 does not stop an existing instance; instances run until explicitly stopped or
@@ -235,6 +234,47 @@ do not need those runtimes. Nook sets no per-instance CPU, memory, I/O or
 process ceilings, so a hostile workload can exhaust host resources. Apply
 host systemd limits when those properties are part of the threat model.
 
+### Landlock for host helpers
+
+Host helpers that handle guest data restrict themselves with Landlock once
+they have opened what they need. Filesystem rules use open directory
+descriptors. The desktop sync still resolves guest files beneath each
+opened home with `openat2`. Landlock leaves existing descriptors usable.
+The running kernel's ABI determines which new operations it can deny.
+
+| Denied | Landlock ABI | Linux |
+| --- | --- | --- |
+| Other files | 1 | 5.13 |
+| TCP ports | 4 | 6.7 |
+| Abstract UNIX sockets | 6 | 6.12 |
+| Pathname UNIX sockets | 9 | 7.1 |
+| UDP ports | 10 | 7.2 |
+
+On an older kernel, the rest stays allowed: on Linux 6.18 (ABI 7), a helper
+can still use UDP and pathname UNIX sockets.
+
+| Helper | Runs as | Keeps |
+| --- | --- | --- |
+| Desktop entry sync (`nk sync-desktop-entries`) | owner | Reading the exported main homes; writing `~/.local/share/applications/nook-sandbox` and `~/.local/share/nook-sandbox/icons` |
+| Instance deletion (`nook-root delete`) | root | Listing and removing entries beneath the profile's `instances` directory |
+| Entry terminal forwarder (`nook-root enter`) | root | Its open descriptors only; it may still signal `systemd-run` |
+| Selector directory completion | owner | Its socket and channel, in the reading thread only |
+
+The terminal relay takes its Landlock mode from the installed host profile.
+The guest command still uses the running instance's pinned generation.
+The selector's other threads stay unrestricted, because the selector later
+starts `pkexec`. The supervisor (`nook-root serve`) is not restricted. The
+non-interactive entry path relays nothing itself and is not restricted either.
+
+`programs.nook.landlock` decides what happens when the kernel cannot enforce
+a restriction. With `"best-effort"` (the default), the helper runs without it
+and says so on standard error; the selector does not report it. With
+`"required"`, the helper fails when the kernel enforces no Landlock at all, or
+when a whole-process restriction cannot reach the helper's other threads
+(that needs Linux 7.0 or later). `"required"` does not require a newer ABI:
+on an older kernel, the helper runs with the denials that kernel knows, as in
+the table above. Check that `/sys/kernel/security/lsm` lists `landlock`.
+
 The Nix store is shared read-only. Mutable homes, build output, caches, and
 rootless Podman storage are separate. `bindMounts` adds deliberate exceptions:
 
@@ -253,11 +293,19 @@ prepared in the enclosing source using the owner's credentials, without
 following symlinks or truncating existing files. The supervisor pins source
 inodes before mounting and uses owner ID mappings rather than exposing host root.
 
-The launcher forbids broad runtime/device mounts and host X11 sockets. Devices
-must be selected with `devices` or top-level character-device patterns such as
-`devicePatterns = [ "/dev/hidraw*" ]`. Only nodes accessible to the host owner
-are cloned, and the device helper updates them after hotplug or permission
-changes. Existing open handles keep the kernel's usual semantics.
+The launcher forbids broad runtime/device mounts and host X11 sockets. Use
+[`deviceRules`](../README.md#selective-device-forwarding) to select devices by
+host udev metadata. Explicit `devices` and top-level `devicePatterns` grants
+still work independently. New profiles with rules use a distinct mount record
+so older supervisors reject them.
+
+The supervisor checks the owner's access to the selected inode and stages a
+clone with the same device number. Read-only nodes belong to unmapped host
+root with read permission for the mapped group. The guest user cannot restore
+write permission with chmod. The helper rescans for hotplug and permission
+changes every second. Existing open handles keep the kernel's usual semantics.
+These checks do not mediate individual ioctls or prevent device number reuse
+between scans.
 
 ## Display, audio, and desktop integration
 

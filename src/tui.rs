@@ -12,10 +12,15 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap},
 };
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::{Errno, read},
+};
 use std::{
     borrow::Cow,
     io::{self, IsTerminal},
     ops::Range,
+    os::fd::AsFd,
     path::Path,
     time::{Duration, Instant},
 };
@@ -38,6 +43,45 @@ mod directory_prompt;
 pub(crate) mod exit_screen;
 use completion::{guest_completion, instance_control};
 use directory_prompt::{DirectoryPrompt, Outcome};
+
+/// Bound both time and bytes while a terminal query owns raw input.
+/// The caller decides which bytes to replay to the event reader.
+pub(crate) fn read_terminal_reply(
+    replies: &mut [u8],
+    timeout: Duration,
+    complete: impl Fn(&[u8]) -> bool,
+) -> io::Result<usize> {
+    let input = io::stdin();
+    let input = input.as_fd();
+    let deadline = Instant::now() + timeout;
+    let mut used = 0;
+    while used < replies.len() {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let Ok(timeout) = Timespec::try_from(left) else {
+            break;
+        };
+        match poll(&mut [PollFd::new(&input, PollFlags::IN)], Some(&timeout)) {
+            Ok(0) => break,
+            Ok(_) => (),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+        match read(input, &mut replies[used..]) {
+            Ok(0) => break,
+            Ok(count) => {
+                used += count;
+                if complete(&replies[..used]) {
+                    break;
+                }
+            }
+            Err(Errno::INTR | Errno::AGAIN) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(used)
+}
 
 const STATUS_WIDTH: usize = 11;
 
@@ -406,7 +450,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
     // --stay from building up a chain of terminal restorations.
     let hook = std::panic::take_hook();
     let result = ratatui::run(|terminal| {
-        let palette = ProfilePalette::detect();
+        let palette = ProfilePalette::detect()?;
         let profile_colors: Vec<_> = profiles
             .iter()
             .map(|profile| palette.color(&profile.values["name"]))

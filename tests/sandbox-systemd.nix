@@ -350,6 +350,9 @@ pkgs.testers.runNixOSTest {
         defaultApplications."x-scheme-handler/https" = [ "sandbox-url-test.desktop" ];
       };
       programs.nook.enable = true;
+      # The helpers that handle guest data fail instead of running without
+      # Landlock; bob keeps the default.
+      programs.nook.landlock = "required";
       programs.nook.defaults = { lib, ... }: {
         shell = lib.mkDefault pkgs.bashInteractive;
         gpu = lib.mkDefault false;
@@ -604,6 +607,19 @@ pkgs.testers.runNixOSTest {
           portalPython
           qtPortalCheck
         ];
+      };
+      # Program status: nk reports while it starts an instance.
+      programs.nook.sandboxes.status = {
+        gpu = false;
+        audio = false;
+        network = false;
+      };
+      # Program resume: nk reports these sessions and `nk resume` accepts them.
+      programs.nook.sandboxes.resumable = {
+        gpu = false;
+        audio = false;
+        network = false;
+        resume = true;
       };
       programs.nook.sandboxes.no-appearance = {
         hostSessionBus = false;

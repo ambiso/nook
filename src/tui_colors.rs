@@ -1,6 +1,11 @@
+use crossterm::event::{PendingColorReplies, buffer_input_with_pending_color_replies};
 use palette::{FromColor, LinSrgb, Oklab, Oklch, Srgb, convert::FromColorUnclamped};
 use ratatui::style::Color;
-use std::env;
+use std::{
+    env,
+    io::{self, Write},
+    time::{Duration, Instant},
+};
 
 type Rgb = [u8; 3];
 
@@ -11,25 +16,22 @@ pub(crate) struct ProfilePalette(Vec<Color>);
 
 impl ProfilePalette {
     /// Call in raw mode before reading crossterm events so the query owns input.
-    pub fn detect() -> Self {
+    pub fn detect() -> io::Result<Self> {
         let term = env::var("TERM").unwrap_or_default();
         let truecolor = term.ends_with("-direct")
             || env::var("COLORTERM")
                 .is_ok_and(|color| matches!(color.as_str(), "truecolor" | "24bit"));
         if !truecolor && !term.ends_with("-256color") {
-            return Self(vec![
+            return Ok(Self(vec![
                 Color::Blue,
                 Color::Cyan,
                 Color::Green,
                 Color::Magenta,
                 Color::Red,
                 Color::Yellow,
-            ]);
+            ]));
         }
-        let background = xterm_query::query_osc("\x1b]11;?\x07", 80_u16)
-            .ok()
-            .and_then(|reply| parse_background(&reply));
-        Self::themed(truecolor, background)
+        Ok(Self::themed(truecolor, query_background()?))
     }
 
     fn themed(truecolor: bool, background: Option<Rgb>) -> Self {
@@ -103,22 +105,48 @@ fn muted_accent(lightness: f32, hue: f32) -> Rgb {
     [srgb.red, srgb.green, srgb.blue]
 }
 
-fn parse_background(reply: &str) -> Option<Rgb> {
-    let mut channels = reply
-        .strip_prefix("]11;rgb:")?
-        .trim_end_matches(['\x07', '\x1b'])
-        .split('/');
-    let mut channel = || {
-        let hex = channels.next()?;
-        if !(1..=4).contains(&hex.len()) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let value = u32::from_str_radix(hex, 16).ok()?;
-        let max = (1 << (4 * hex.len())) - 1;
-        Some((value * 255 / max) as u8)
-    };
-    let rgb = [channel()?, channel()?, channel()?];
-    channels.next().is_none().then_some(rgb)
+/// Only wait briefly for color selection. Hand any incomplete OSC 11
+/// sequence to the same reader that will process the selector's keys.
+fn query_background() -> io::Result<Option<Rgb>> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut output = io::stdout().lock();
+    output.write_all(b"\x1b]11;?\x07")?;
+    output.flush()?;
+    drop(output);
+
+    let mut input = [0; 256];
+    let used = crate::tui::read_terminal_reply(&mut input, Duration::from_millis(80), |bytes| {
+        background_reply(bytes).is_some()
+    })?;
+    let input = &input[..used];
+    let reply = background_reply(input);
+    // Replay the whole read. Crossterm consumes OSC reports, preserves
+    // adjacent keystrokes, and completes partial reports across reads.
+    buffer_input_with_pending_color_replies(
+        input,
+        PendingColorReplies {
+            foreground: false,
+            background: reply.is_none(),
+        },
+        deadline.saturating_duration_since(Instant::now()),
+    )?;
+    Ok(reply.and_then(parse_background))
+}
+
+/// Return the payload only once the BEL or ST terminator is complete.
+fn background_reply(input: &[u8]) -> Option<&[u8]> {
+    const PREFIX: &[u8] = b"\x1b]11;";
+    let start = input.windows(PREFIX.len()).position(|w| w == PREFIX)?;
+    let body = &input[start + PREFIX.len()..];
+    let end = body.iter().position(|b| matches!(b, 7 | 27))?;
+    (body[end] == 7 || body[end..].starts_with(b"\x1b\\")).then_some(&body[..end])
+}
+
+fn parse_background(payload: &[u8]) -> Option<Rgb> {
+    match crossterm::style::Color::from_osc_rgb(std::str::from_utf8(payload).ok()?)? {
+        crossterm::style::Color::Rgb { r, g, b } => Some([r, g, b]),
+        _ => None,
+    }
 }
 
 fn relative_luminance([r, g, b]: Rgb) -> f64 {
@@ -218,14 +246,13 @@ mod tests {
 
     #[test]
     fn background_reply_handles_varied_channel_precision() {
+        let parse = |input: &[u8]| background_reply(input).and_then(parse_background);
         assert_eq!(
-            parse_background("]11;rgb:efef/f1f1/f5f5\x1b"),
+            parse(b"j\x1b]11;rgb:efef/f1f1/f5f5\x1b\\q"),
             Some([239, 241, 245])
         );
-        assert_eq!(
-            parse_background("]11;rgb:00/80/ff\x07"),
-            Some([0, 128, 255])
-        );
-        assert_eq!(parse_background("]11;rgb:00/☃/ff\x07"), None);
+        assert_eq!(parse(b"\x1b]11;rgb:00/80/ff\x07"), Some([0, 128, 255]));
+        assert_eq!(parse(b"\x1b]11;rgb:00/80/cc\x1b"), None);
+        assert_eq!(parse("\x1b]11;rgb:00/☃/ff\x07".as_bytes()), None);
     }
 }

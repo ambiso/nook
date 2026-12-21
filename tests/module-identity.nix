@@ -73,6 +73,10 @@ let
   reservedForwardedEnvironment = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "DISPLAY" ];
   };
+  # Whoever holds the terminal's resume token can register host commands.
+  reservedResumeToken = evaluate {
+    home-manager.users.alice.programs.nook.sandboxes.dev.hostEnvironment = [ "OSC7577_TOKEN" ];
+  };
   # The entry script reads NOOK_ENTRY_DIRECTORY from the helper only.
   reservedEntryDirectory = evaluate {
     home-manager.users.alice.programs.nook.sandboxes.dev.environment.NOOK_ENTRY_DIRECTORY = "/etc";
@@ -171,6 +175,9 @@ assert lib.any (
 assert lib.any (
   a: !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: DISPLAY" a.message
 ) reservedForwardedEnvironment.home-manager.users.alice.assertions;
+assert lib.any (
+  a: !a.assertion && lib.hasInfix "cannot forward Nook runtime variables: OSC7577_TOKEN" a.message
+) reservedResumeToken.home-manager.users.alice.assertions;
 assert lib.any (
   a: !a.assertion && lib.hasInfix "cannot set Nook runtime variables: NOOK_ENTRY_DIRECTORY" a.message
 ) reservedEntryDirectory.home-manager.users.alice.assertions;
