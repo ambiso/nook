@@ -18,6 +18,38 @@ let
     Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Notification;
     PORTAL
   '';
+  guestPortal = pkgs.writeTextDir "share/xdg-desktop-portal/portals/guesttest.portal" ''
+    [portal]
+    DBusName=org.freedesktop.impl.portal.desktop.guesttest
+    Interfaces=org.freedesktop.impl.portal.FileChooser;
+  '';
+  guestChooser = hostSessionBus: {
+    inherit hostSessionBus;
+    audio = false;
+    network = false;
+    packages = [ portalPython ];
+    portals = {
+      enable = true;
+      fileChooser = "guest";
+    };
+    nixosModules = [
+      {
+        xdg.portal = {
+          enable = true;
+          extraPortals = [ guestPortal ];
+          config.common.default = [ "guesttest" ];
+        };
+        systemd.user.services.guest-test-portal = {
+          wantedBy = [ "default.target" ];
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.impl.portal.desktop.guesttest";
+            ExecStart = "${portalPython}/bin/python3 ${./sandbox-guest-backend.py}";
+          };
+        };
+      }
+    ];
+  };
   urlHandler = pkgs.makeDesktopItem {
     name = "sandbox-url-test";
     desktopName = "Sandbox URL test";
@@ -536,6 +568,8 @@ pkgs.testers.runNixOSTest {
           }
         ];
       };
+      programs.nook.sandboxes.guest = guestChooser false;
+      programs.nook.sandboxes.guestbus = guestChooser true;
       programs.nook.sandboxes.direct = {
         portals.enable = true;
         hostSessionBus = true;
@@ -632,6 +666,7 @@ pkgs.testers.runNixOSTest {
       COREUTILS = "${pkgs.coreutils}"
       MOUNT = "${pkgs.util-linux}/bin/mount"
       PORTAL_CLIENT = "${./sandbox-portal-client.py}"
+      GUEST_CLIENT = "${./sandbox-guest-client.py}"
       APPEARANCE_CLIENT = "${./sandbox-appearance-client.py}"
       DESKTOP_PYTHON = "${portalPython}/bin/python3"
       BENCHMARK_SCRIPT = "${./benchmark-sandbox.py}"

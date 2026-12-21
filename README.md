@@ -869,6 +869,34 @@ to allow host consent dialogs and access to selected host files through the
 document portal. The old boolean `portals` option still works with a warning.
 To migrate, change `portals` to `portals.enable` and keep the same value.
 
+`portals.fileChooser` defaults to `"host"`. To open and save files from
+the guest home, configure a picker inside the sandbox. For example, this
+tries Luciole first and GTK second. It assumes your guest package set provides `pkgs.luciole`. Substitute your Luciole package if needed.
+
+```nix
+portals = {
+  enable = true;
+  fileChooser = "guest";
+};
+nixosModules = [
+  ({ pkgs, ... }: {
+    xdg.portal = {
+      enable = true;
+      extraPortals = [ pkgs.luciole pkgs.xdg-desktop-portal-gtk ];
+      config.common."org.freedesktop.impl.portal.FileChooser" = [ "luciole" "gtk" ];
+    };
+  })
+];
+```
+
+Guest mode uses the guest session bus for applications. If
+`hostSessionBus = true;`, the filtered host bus remains available at
+`unix:path=/run/host/session-bus` for explicit connections. Applications
+looking for the host keyring on their default bus may need host mode.
+If no guest picker starts, Nook opens the host picker and logs the failure
+in the guest at `$XDG_STATE_HOME/nook/portals.log` (normally
+`~/.local/state/nook/portals.log`). Cancel stops the request.
+
 Host appearance settings are inherited separately by default. Disable
 `inheritAppearance` to turn off that connection when interactive portals are
 disabled. The direct host session bus is enabled by default. Keeping the guest

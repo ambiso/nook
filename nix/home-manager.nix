@@ -539,7 +539,12 @@ let
         export PATH=${sessionTools}/bin:/run/wrappers/bin:$PATH
         unset DBUS_SYSTEM_BUS_ADDRESS DISPLAY XAUTHORITY
         ${lib.optionalString cfg.startX "export DISPLAY=:0"}
-        ${lib.optionalString cfg.hostSessionBus "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/host/session-bus"}
+        ${
+          if cfg.portals.enable && cfg.portals.fileChooser != "host" then
+            ''export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"''
+          else
+            lib.optionalString cfg.hostSessionBus "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/host/session-bus"
+        }
         ${lib.optionalString (
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
@@ -718,6 +723,7 @@ let
               dnsSearch
               ;
             portals = cfg.portals.enable;
+            fileChooser = cfg.portals.fileChooser;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
@@ -1122,6 +1128,21 @@ let
         portals = lib.mkOption {
           type = types.coercedTo types.bool (enable: { inherit enable; }) (
             types.submodule {
+              options.fileChooser = lib.mkOption {
+                type = types.enum [
+                  "host"
+                  "guest"
+                ];
+                default = "host";
+                description = ''
+                  With portals enabled, use the host picker or try the guest's
+                  configured FileChooser backends first. Guest mode uses the
+                  guest session bus even with hostSessionBus enabled. Failures
+                  are logged inside the guest at $XDG_STATE_HOME/nook/portals.log
+                  (normally ~/.local/state/nook/portals.log) before host fallback.
+                  Cancelling a dialog ends the request.
+                '';
+              };
               options.enable = lib.mkOption {
                 type = types.bool;
                 default = false;

@@ -691,6 +691,11 @@ try:
         as_owner("grep -Fx eu.ambiso.sandbox.profile_direct.main ~/portal-appids")
     )
     cli("stop direct")
+    for profile in ("guest", "guestbus"):
+        cli(
+            f"launch {profile} -- timeout 60 python3 {GUEST_CLIENT} {profile} {PORTAL_CLIENT}"
+        )
+        cli(f"stop {profile}")
     cli(
         "launch no-portals -- bash -ec 'test ! -e /run/host/portal-bus; test ! -e /run/host/doc; ! systemctl --user is-active --quiet sandbox-portals.service; ! dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'"
     )
