@@ -94,25 +94,28 @@ pub const CACHE_DIRECTORY_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc
 ";
 
 /// Create `CACHEDIR.TAG` in a directory unless an entry of that name exists.
-/// An existing entry, even a symlink, is left alone and never followed.
+/// An existing entry, even a symlink, is left alone and never followed. The
+/// tag appears complete or not at all: later launches would keep a partial one.
 pub fn ensure_cache_tag(directory: &File) -> Result<()> {
-    let tag = match openat(
-        directory,
-        "CACHEDIR.TAG",
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o644),
-    ) {
-        Ok(tag) => tag,
-        Err(rustix::io::Errno::EXIST) => return Ok(()),
+    match statat(directory, "CACHEDIR.TAG", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Ok(()),
+        Err(rustix::io::Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
-    };
-    if let Err(error) = File::from(tag).write_all(CACHE_DIRECTORY_TAG.as_bytes()) {
-        // Without the signature the tag is useless, and its existence would
-        // stop the next launch from writing it.
-        let _ = unlinkat(directory, "CACHEDIR.TAG", AtFlags::empty());
-        return Err(error.into());
     }
-    Ok(())
+    // Name the opened directory, not its path, which could be replaced.
+    let anchor = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let mut tag = tempfile::Builder::new()
+        .prefix(".CACHEDIR.TAG.")
+        .permissions(fs::Permissions::from_mode(0o644))
+        .tempfile_in(&anchor)?;
+    tag.write_all(CACHE_DIRECTORY_TAG.as_bytes())?;
+    tag.as_file().sync_all()?;
+    match tag.persist_noclobber(anchor.join("CACHEDIR.TAG")) {
+        Ok(_) => Ok(()),
+        // Another instance sharing the volume was faster.
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error.into()),
+    }
 }
 
 /// Remove `CACHEDIR.TAG` from a directory if it is the tag nook writes: a
@@ -588,6 +591,47 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&outside).unwrap(), "host file");
         assert!(!temporary.path().join("missing").exists());
+    }
+
+    #[test]
+    fn a_cache_tag_is_never_visible_before_it_is_complete() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temporary = tempfile::tempdir().unwrap();
+        let (path, directory) =
+            open_directory_beneath(temporary.path(), Path::new("volume")).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        let stop = AtomicBool::new(false);
+        let partial = std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut partial = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    if fs::read(&tag).is_ok_and(|text| text != CACHE_DIRECTORY_TAG.as_bytes()) {
+                        partial += 1;
+                    }
+                }
+                partial
+            });
+            for _ in 0..500 {
+                ensure_cache_tag(&directory).unwrap();
+                fs::remove_file(&tag).unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap()
+        });
+        assert_eq!(partial, 0);
+
+        // No temporary file stays behind, and backup tools running as another
+        // user can read the tag.
+        ensure_cache_tag(&directory).unwrap();
+        let names: Vec<_> = fs::read_dir(&path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["CACHEDIR.TAG"]);
+        assert_eq!(
+            fs::metadata(&tag).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
     }
 
     #[test]
