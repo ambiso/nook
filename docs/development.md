@@ -61,6 +61,22 @@ python3 tests/cursor-smoke.py LIBXCURSOR_SO CURSOR_FILE ENVIRONMENT_JSON
 The test needs `systemd-run` and bubblewrap inside a running development sandbox;
 `--bubblewrap PATH` selects a bubblewrap executable outside `PATH`.
 
+## Writing files
+
+Write a file so that no crash or concurrent reader can find part of it, unless
+partial content is harmless. Create a temporary file in the same directory, then
+rename it with `tempfile`'s `persist`, or with `persist_noclobber` if an existing
+entry must stay. Call `sync_all` before the rename if the file must be complete
+after a power loss. `write_atomic` in `src/bin/nook-host-install.rs` is an
+example.
+
+If the guest can write to the directory, open it through `src/storage.rs` first
+and work relative to that descriptor, as `ensure_cache_tag` does. A path could be
+replaced with a symlink between two calls.
+
+Writing in place is fine if only the file's existence matters, as with
+`reload-failed`.
+
 ## Rust checks
 
 Run these commands from the repository root inside a development sandbox:
