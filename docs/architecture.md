@@ -391,7 +391,7 @@ inside the guest.
 
 ## Portals, D-Bus, and Nix
 
-`portals` defaults to false. When enabled, the host performs consent checks for
+`portals.enable` defaults to false. When enabled, the host performs consent checks for
 file selection and other portal requests. Selected host files are exported
 through the document portal under `/run/user/<uid>/doc`, despite the guest's
 separate home. Each instance sees its own grants. Main and named instances keep

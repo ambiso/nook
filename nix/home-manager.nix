@@ -472,9 +472,9 @@ let
           running | degraded) ;;
           *) echo "User manager failed: $status" >&2; exit 1 ;;
         esac
-        ${lib.optionalString cfg.portals "${pkgs.systemd}/bin/systemctl --user start sandbox-portals.service"}
+        ${lib.optionalString cfg.portals.enable "${pkgs.systemd}/bin/systemctl --user start sandbox-portals.service"}
         ${lib.optionalString (
-          cfg.inheritAppearance && !cfg.portals
+          cfg.inheritAppearance && !cfg.portals.enable
         ) "${pkgs.systemd}/bin/systemctl --user start sandbox-appearance.service"}
       '';
 
@@ -712,12 +712,12 @@ let
               environment
               startX
               podman
-              portals
               inheritAppearance
               remountProcfs
               nixBuildLogs
               dnsSearch
               ;
+            portals = cfg.portals.enable;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
@@ -747,8 +747,8 @@ let
       # otherwise that extra policy silently disables the selected portals.
       sessionRules =
         rules cfg.sessionBusPolicies
-        ++ lib.optional cfg.portals "--talk=org.freedesktop.portal.*"
-        ++ lib.optionals (cfg.inheritAppearance && !cfg.portals) [
+        ++ lib.optional cfg.portals.enable "--talk=org.freedesktop.portal.*"
+        ++ lib.optionals (cfg.inheritAppearance && !cfg.portals.enable) [
           "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.*"
           "--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.SettingChanged"
         ];
@@ -838,7 +838,7 @@ let
             nix = if nixEnabled then 1 else 0;
             nixBuildLogs = if cfg.nixBuildLogs then 1 else 0;
             hostSessionBus = if cfg.hostSessionBus then 1 else 0;
-            portals = if cfg.portals then 1 else 0;
+            portals = if cfg.portals.enable then 1 else 0;
             inheritAppearance = if cfg.inheritAppearance then 1 else 0;
             extraSystemCalls = lib.concatStringsSep " " cfg.extraSystemCalls;
             resourceLimits = lib.concatStringsSep "\n" (
@@ -1120,9 +1120,17 @@ let
           description = "DNS search domains inside the sandbox.";
         };
         portals = lib.mkOption {
-          type = types.bool;
-          default = false;
-          description = "Allow desktop portals, including user-approved access to host files and screen capture.";
+          type = types.coercedTo types.bool (enable: { inherit enable; }) (
+            types.submodule {
+              options.enable = lib.mkOption {
+                type = types.bool;
+                default = false;
+                description = "Allow desktop portals, including user-approved access to host files and screen capture.";
+              };
+            }
+          );
+          default = { };
+          description = "Desktop portal settings.";
         };
         inheritAppearance = lib.mkOption {
           type = types.bool;
@@ -1311,10 +1319,18 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _warnings = lib.optionals ownPkgs (
-          plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
-          ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
-        );
+        _warnings =
+          map (
+            enable:
+            let
+              value = lib.boolToString enable;
+            in
+            "programs.nook.sandboxes.${name}: `portals = ${value};` is deprecated. Use `portals.enable = ${value};` instead."
+          ) (builtins.filter builtins.isBool options.portals.definitions)
+          ++ lib.optionals ownPkgs (
+            plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
+            ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
+          );
         _profile = profile;
         _container = container;
         _appData = appData;

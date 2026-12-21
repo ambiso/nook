@@ -33,6 +33,26 @@ let
     }).config;
   evaluate = evaluateWith pkgs;
   automatic = evaluate { };
+  portalHome =
+    portals:
+    (evaluate {
+      home-manager.users.alice.programs.nook.sandboxes.dev = { inherit portals; };
+    }).home-manager.users.alice;
+  portalMigration =
+    enable:
+    let
+      legacy = portalHome enable;
+      current = portalHome { inherit enable; };
+      value = lib.boolToString enable;
+      profile = home: home.programs.nook.sandboxes.dev._profile.drvPath;
+    in
+    legacy.warnings == [
+      "programs.nook.sandboxes.dev: `portals = ${value};` is deprecated. Use `portals.enable = ${value};` instead."
+    ]
+    && current.warnings == [ ]
+    && current.programs.nook.sandboxes.dev.portals.enable == enable
+    && profile legacy == profile current
+    && (profile current == profile automatic.home-manager.users.alice) == (!enable);
   emptyProfiles = evaluate {
     home-manager.users.alice.programs.nook.sandboxes = lib.mkForce { };
   };
@@ -131,7 +151,7 @@ let
     XCURSOR_SIZE = "32";
   };
   configuredPreferences = appearanceGuest {
-    portals = true;
+    portals.enable = true;
     nixosModules = [
       {
         environment.variables = preferenceOverrides // {
@@ -145,7 +165,7 @@ let
     ];
   };
   profilePreferences = appearanceGuest {
-    portals = true;
+    portals.enable = true;
     environment = preferenceOverrides // {
       XCURSOR_PATH = "/preferred/icons:/more/icons";
     };
@@ -160,6 +180,10 @@ let
   service = "sandbox-ualice-dev@";
   guest = automatic.home-manager.users.alice.programs.nook;
 in
+assert !guest.sandboxes.dev.portals.enable;
+assert guest.sandboxes.dev._warnings == [ ];
+assert portalMigration true;
+assert portalMigration false;
 # This check forces the guest derivation as well as host unit evaluation: an
 # accidental dependency on nullable NixOS IDs must fail without booting a VM.
 assert lib.any (
