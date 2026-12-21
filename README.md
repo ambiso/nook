@@ -909,7 +909,7 @@ name exists. Borg, restic and GNU tar support the
 `--exclude-caches`. The guest can change tags on writable mounts, so check
 your backups before relying on exclusions.
 
-When `cache` is off, Nook removes a tag that matches its own contents at the
+When `cache` is off, Nook removes a tag that carries its own signature at the
 next launch of that volume. If removal fails, launch fails because backups
 could still skip the volume. Nook warns if it cannot create or inspect a tag.
 Other tags stay in place. Nook leaves the sandbox home and `host` and

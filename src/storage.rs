@@ -86,12 +86,34 @@ pub fn open_directory_beneath(root_path: &Path, relative: &Path) -> Result<(Path
     Ok((canonical.join(relative), directory))
 }
 
-/// The Cache Directory Tagging Specification's tag: <https://bford.info/cachedir/>.
-pub const CACHE_DIRECTORY_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55
-# This file is a cache directory tag created by nook.
+/// The header of every cache directory tag: <https://bford.info/cachedir/>.
+const CACHE_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// The line that marks a tag as nook's: the SHA-256 of `nook CACHEDIR.TAG`. It
+/// identifies the file and proves nothing, because anyone can copy it. Never
+/// change it, or nook stops removing the tags it wrote before. The specification
+/// tells software to ignore comments, so it is not one.
+const NOOK_CACHE_SIGNATURE: &str =
+    "Nook-Signature: 4befd0a6b135cab17ea6facf701f95006d05f21e8ded68ed7e6358a1a923b30c";
+
+/// Larger tags are not nook's. This leaves room for notes and longer texts.
+const CACHE_TAG_LIMIT: usize = 4096;
+
+fn cache_directory_tag() -> String {
+    format!(
+        "{CACHE_SIGNATURE}
+# This file was generated automatically by nook, because the volume it is in
+# was marked as a cache. Backup tools may skip the volume while this file exists.
 # For information about cache directory tags, see:
 #    https://bford.info/cachedir/
-";
+#
+# Nook recognizes its own tag by the signature below. If you change or remove
+# that line, nook will not delete this file when the volume is no longer marked
+# as a cache.
+{NOOK_CACHE_SIGNATURE}
+"
+    )
+}
 
 /// Create `CACHEDIR.TAG` in a directory unless an entry of that name exists.
 /// An existing entry, even a symlink, is left alone and never followed. The
@@ -108,7 +130,7 @@ pub fn ensure_cache_tag(directory: &File) -> Result<()> {
         .prefix(".CACHEDIR.TAG.")
         .permissions(fs::Permissions::from_mode(0o644))
         .tempfile_in(&anchor)?;
-    tag.write_all(CACHE_DIRECTORY_TAG.as_bytes())?;
+    tag.write_all(cache_directory_tag().as_bytes())?;
     tag.as_file().sync_all()?;
     match tag.persist_noclobber(anchor.join("CACHEDIR.TAG")) {
         Ok(_) => Ok(()),
@@ -118,9 +140,9 @@ pub fn ensure_cache_tag(directory: &File) -> Result<()> {
     }
 }
 
-/// Remove `CACHEDIR.TAG` from a directory if it is the tag nook writes: a
-/// regular file with exactly that content. A tag with other content, or a
-/// link of that name, is kept.
+/// Remove `CACHEDIR.TAG` from a directory if it is nook's: a regular file with
+/// the specification's header and nook's signature line, whatever the rest
+/// says. Any other tag, or a link of that name, is kept.
 pub fn remove_cache_tag(directory: &File, path: &Path) -> Result<()> {
     match has_nook_cache_tag(directory) {
         Ok(false) => return Ok(()),
@@ -154,15 +176,16 @@ fn has_nook_cache_tag(directory: &File) -> Result<bool> {
         Err(error) => return Err(error.into()),
     };
     let metadata = fstat(&tag)?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-        || metadata.st_size != CACHE_DIRECTORY_TAG.len() as i64
-    {
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
         return Ok(false);
     }
-    let mut content = Vec::with_capacity(CACHE_DIRECTORY_TAG.len() + 1);
-    tag.take(CACHE_DIRECTORY_TAG.len() as u64 + 1)
+    let mut content = Vec::new();
+    tag.take(CACHE_TAG_LIMIT as u64 + 1)
         .read_to_end(&mut content)?;
-    Ok(content == CACHE_DIRECTORY_TAG.as_bytes())
+    let mut lines = content.split(|byte| *byte == b'\n');
+    Ok(content.len() <= CACHE_TAG_LIMIT
+        && lines.next() == Some(CACHE_SIGNATURE.as_bytes())
+        && lines.any(|line| line == NOOK_CACHE_SIGNATURE.as_bytes()))
 }
 
 use std::{
@@ -567,10 +590,17 @@ mod tests {
         ensure_cache_tag(&directory).unwrap();
         let tag = path.join("CACHEDIR.TAG");
         let content = fs::read_to_string(&tag).unwrap();
-        assert_eq!(content, CACHE_DIRECTORY_TAG);
+        assert_eq!(content, cache_directory_tag());
         assert_eq!(
             content.lines().next(),
             Some("Signature: 8a477f597d28d172789f06886806bc55")
+        );
+        // Changing this line would orphan the tags already written.
+        assert_eq!(
+            content.lines().last(),
+            Some(
+                "Nook-Signature: 4befd0a6b135cab17ea6facf701f95006d05f21e8ded68ed7e6358a1a923b30c"
+            )
         );
 
         // An existing tag is kept as it is.
@@ -605,7 +635,7 @@ mod tests {
             let reader = scope.spawn(|| {
                 let mut partial = 0;
                 while !stop.load(Ordering::Relaxed) {
-                    if fs::read(&tag).is_ok_and(|text| text != CACHE_DIRECTORY_TAG.as_bytes()) {
+                    if fs::read(&tag).is_ok_and(|text| text != cache_directory_tag().as_bytes()) {
                         partial += 1;
                     }
                 }
@@ -646,10 +676,29 @@ mod tests {
         remove_cache_tag(&directory, &tag).unwrap();
         assert!(fs::symlink_metadata(&tag).is_err());
 
-        // A tag someone else wrote stays, even if it starts like nook's.
+        // Nook's tag is recognized by its two signatures, whatever the rest
+        // says, up to the size limit.
+        let minimal = format!("{CACHE_SIGNATURE}\n{NOOK_CACHE_SIGNATURE}\n");
+        let largest = format!("{minimal:#<CACHE_TAG_LIMIT$}");
         for content in [
-            "Signature: 8a477f597d28d172789f06886806bc55\n".to_owned(),
-            format!("{CACHE_DIRECTORY_TAG}# extra\n"),
+            minimal.clone(),
+            format!("{}# a note\n", cache_directory_tag()),
+            largest.clone(),
+        ] {
+            fs::write(&tag, &content).unwrap();
+            remove_cache_tag(&directory, &tag).unwrap();
+            assert!(fs::symlink_metadata(&tag).is_err(), "{content:?}");
+        }
+
+        // Without both signatures, or beyond the limit, a tag stays.
+        for content in [
+            String::new(),
+            format!("{CACHE_SIGNATURE}\n"),
+            format!("{NOOK_CACHE_SIGNATURE}\n"),
+            format!("{NOOK_CACHE_SIGNATURE}\n{CACHE_SIGNATURE}\n"),
+            format!("{CACHE_SIGNATURE}\n# {NOOK_CACHE_SIGNATURE}\n"),
+            format!("{CACHE_SIGNATURE}\n{NOOK_CACHE_SIGNATURE}0\n"),
+            format!("{largest}#"),
         ] {
             fs::write(&tag, &content).unwrap();
             remove_cache_tag(&directory, &tag).unwrap();
@@ -659,11 +708,11 @@ mod tests {
 
         // A link to a file with nook's tag is neither removed nor followed.
         let outside = temporary.path().join("outside");
-        fs::write(&outside, CACHE_DIRECTORY_TAG).unwrap();
+        fs::write(&outside, cache_directory_tag()).unwrap();
         symlink(&outside, &tag).unwrap();
         remove_cache_tag(&directory, &tag).unwrap();
         assert!(fs::symlink_metadata(&tag).unwrap().is_symlink());
-        assert_eq!(fs::read_to_string(&outside).unwrap(), CACHE_DIRECTORY_TAG);
+        assert_eq!(fs::read_to_string(&outside).unwrap(), cache_directory_tag());
         fs::remove_file(&tag).unwrap();
 
         // A FIFO of that name is kept, and opening it doesn't block the launch.

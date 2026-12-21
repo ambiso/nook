@@ -194,9 +194,9 @@ let
           The volume holds only data that can be rebuilt (a Nix store, a
           package cache). At launch, Nook adds CACHEDIR.TAG to mark it for
           backup tools configured to skip caches. When disabled, Nook removes
-          its matching tag at the next launch and refuses to start if removal
-          fails. Other tags stay in place. Only profile and instance volumes
-          accept this option.
+          a tag with its own signature at the next launch and refuses to start
+          if removal fails. Other tags stay in place. Only profile and instance
+          volumes accept this option.
         '';
       };
     };
