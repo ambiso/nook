@@ -545,16 +545,30 @@ pkgs.testers.runNixOSTest {
       };
       # A guest module exports NOOK_ENTRY_DIRECTORY itself, and entry_directory
       # for an application of its own. Only the value the privileged helper
-      # passes may decide where an entry starts.
+      # passes may decide where an entry starts. The other lowercase names are
+      # ones an entry script could use for itself; the guest's values and the
+      # forwarded ones must all reach commands.
       programs.nook.sandboxes.pinned = {
         gpu = false;
         audio = false;
         network = false;
+        hostEnvironment = [
+          "NOOK_TEST_HOST_ENV"
+          "NOOK_TEST_HOST_TEXT"
+          "variable"
+        ];
         nixosModules = [
           {
             environment.variables = {
               NOOK_ENTRY_DIRECTORY = "/etc";
               entry_directory = "/etc";
+              NOOK_TEST_HOST_ENV = "guest";
+              TERM = "guest";
+              forwarded_names = "guest names";
+              forwarded_values = "guest values";
+              index = "guest index";
+              requested_names = "guest requested";
+              variable = "guest variable";
             };
           }
         ];
