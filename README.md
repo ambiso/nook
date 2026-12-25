@@ -884,11 +884,14 @@ inside the instance. Nook remounts `/proc` by default so nested Podman and
 bubblewrap runtimes can mount procfs. Set `remountProcfs = false` in a profile
 that does not need them; this keeps nspawn's masked procfs view.
 
-The guest doesn't learn which distribution and release the host runs:
-systemd-nspawn shows the host's os-release at `/run/host/os-release` and as
-`container_host_*` variables in the environment of the guest's init, and Nook
-replaces both with an empty file and empty values. Set `hostOsRelease = true`
-in a profile whose software needs them.
+By default, Nook hides the host's os-release from the guest: systemd-nspawn
+shows it at `/run/host/os-release` and as `container_host_*` variables in the
+environment of the guest's init, and Nook replaces both with an empty file and
+empty values. Set `hostOsRelease = true` in a profile whose software needs
+them. This doesn't keep the host's distribution and release secret: the guest
+can still find them in the kernel's version (`uname -v`), its command line
+(`/proc/cmdline`, which on NixOS names the host's system) and the shared
+`/nix/store`.
 
 Networking uses a separate namespace and pasta. Guest loopback is independent
 of host loopback, and automatic port forwarding is disabled in both directions.
