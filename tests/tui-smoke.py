@@ -214,6 +214,10 @@ def main():
             ),
             ([("Nook", b"jjn"), ("template:", b"other\r")], names[1], "n-other"),
             ([("Nook", b"e")], names[0], r"e-[a-f0-9]{16}"),
+            # Page Down skips the first profile's child. Page Up goes from the
+            # last child to its own main instance.
+            ([("Nook", b"\x1b[6~\r")], names[1], "main"),
+            ([("Nook", b"jjj\x1b[5~\r")], names[1], "main"),
         ]
         try:
             # --join must fail before creating runtime state or issuing a
@@ -382,6 +386,32 @@ def main():
                 rf"sandbox-{owner_key()}-{re.escape(names[0])}@main\.service",
                 stop_arguments[1],
             ), stop_arguments
+            # Once the first main instance has stopped, Ctrl+Up from its child
+            # wraps to the last running instance and Ctrl+Down wraps back.
+            stopped.unlink()
+            stopped.with_suffix(".samples").unlink()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment
+                    | {"NOOK_SMOKE_STATE": "active", "NOOK_SMOKE_STOP_TRANSITION": "1"},
+                    [
+                        ("Nook", b"s"),
+                        ("○ stopped", b"j\x1b[1;5As\x1b[1;5Bsq"),
+                    ],
+                )
+                == 0
+            )
+            units = [json.loads(line)[-1] for line in stopped.read_text().splitlines()]
+            assert units == [
+                f"sandbox-{owner_key()}-{name}@{instance}.service"
+                for name, instance in [
+                    (names[0], "main"),
+                    (names[1], "n-saved"),
+                    (names[0], "n-saved"),
+                ]
+            ], units
             stopped.unlink()
             result = subprocess.run(
                 [
