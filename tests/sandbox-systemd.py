@@ -680,7 +680,11 @@ try:
     )
     inside("perf stat -e task-clock -- true")
     inside(
-        f'drv=$(nix-instantiate {NIX_BUILD_CHECK}); nix-log "$drv" | grep -F daemon-proxy-build-log'
+        f'drv=$(nix-instantiate {NIX_BUILD_CHECK}); log=$(nix-log "$drv" 2>&1); '
+        'grep -F daemon-proxy-build-log <<< "$log"; '
+        # The substituter can't be reached here, so asking it would leave a
+        # download warning (and cost seconds of retries).
+        '! grep -F cache.nixos.org <<< "$log"'
     )
     # Application profiles can use the filtered host bus directly, whereas
     # dev uses the private bus and bridge exercised above. Verify both paths.
