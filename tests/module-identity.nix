@@ -116,6 +116,17 @@ let
   explicitTheme = appearanceGuest {
     environment.QT_QPA_PLATFORMTHEME = "custom";
   };
+  documentationGuest =
+    sandbox:
+    (evaluate {
+      home-manager.users.alice.programs.nook.sandboxes.dev = sandbox;
+    }).home-manager.users.alice.programs.nook.sandboxes.dev._container;
+  documentationModule = module: documentationGuest { nixosModules = [ module ]; };
+  hasMan =
+    guest:
+    lib.elem pkgs.man-db guest.environment.systemPackages
+    && lib.elem "/share/man" guest.environment.pathsToLink;
+  documentationOn = documentationGuest { documentation = true; };
   preferenceOverrides = {
     MOZ_ENABLE_WAYLAND = "0";
     QT_QPA_PLATFORM = "xcb";
@@ -186,6 +197,25 @@ assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory
 assert
   completionOn.home-manager.users.alice.programs.nook.sandboxes.dev._container.systemd.user.sockets
     ? sandbox-directory-completion;
+# Documentation is off by default, and a guest module's own setting decides,
+# also when it is only a default.
+assert !guest.sandboxes.dev._container.documentation.enable;
+assert !(lib.elem pkgs.man-db guest.sandboxes.dev._container.environment.systemPackages);
+assert hasMan documentationOn;
+assert !documentationOn.documentation.nixos.enable;
+assert hasMan (documentationModule {
+  documentation.enable = true;
+});
+assert hasMan (documentationModule {
+  documentation.enable = lib.mkDefault true;
+});
+assert
+  (documentationModule { documentation.man.enable = lib.mkDefault true; }).documentation.man.enable;
+assert
+  !(documentationGuest {
+    documentation = true;
+    nixosModules = [ "${pkgs.path}/nixos/modules/profiles/minimal.nix" ];
+  }).documentation.enable;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);
