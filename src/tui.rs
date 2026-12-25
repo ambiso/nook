@@ -167,7 +167,7 @@ impl Columns {
             .chain(
                 visible
                     .iter()
-                    .map(|row| row.branch.prefix().chars().count() + row.label.len()),
+                    .map(|row| row.branch.prefix().chars().count() + row.label.width()),
             )
             .max()
             .unwrap_or(0)
@@ -1290,6 +1290,19 @@ mod tests {
             assert_eq!(row.width(), 65 + 2 + 16, "{width}");
             assert!(row.ends_with("  ~/infrastructure"), "{width}");
         }
+    }
+
+    #[test]
+    fn the_fold_marker_takes_two_cells_of_the_name_column() {
+        let row = VisibleRow {
+            entry: 0,
+            branch: Branch::Profile,
+            matches: true,
+            label: "▸ long-profile".into(),
+            highlights: vec![],
+        };
+        let columns = Columns::fit(100, &[], &[], &[row], &[], 13, true);
+        assert_eq!(columns.name, "▸ long-profile".width());
     }
 
     #[test]
