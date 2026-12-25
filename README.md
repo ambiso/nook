@@ -343,10 +343,11 @@ programs.nook.sandboxes.dev = {
 ```
 
 Use `nix-log` in that sandbox like `nix log`, for example
-`nix-log /nix/store/…-package.drv`. Builds and ordinary Nix commands still use
-the untrusted daemon connection. Build logs can contain paths, command lines,
-and build output from every host user and sandbox. Set `nixBuildLogs = false`
-to retain Nix access without exposing them.
+`nix-log /nix/store/…-package.drv`. It reads only the host's logs; use `nix log`
+to also look in binary caches. Builds and ordinary Nix commands still use the
+untrusted daemon connection. Build logs can contain paths, command lines, and
+build output from every host user and sandbox. Set `nixBuildLogs = false` to
+retain Nix access without exposing them.
 
 Guest Home Manager modules can also set `dconf.settings`: Nook provides the
 native guest dconf service. This configures the guest's database, separately
