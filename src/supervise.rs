@@ -232,15 +232,15 @@ impl Drop for Helpers {
     }
 }
 
+/// Profile flag: show the host's os-release to the guest, as nspawn does.
+const HOST_OS_RELEASE_FLAG: &str = "hostOsRelease";
+
 // Compare parsed launch-time inputs, including devices and hotplug patterns.
 // Guest system/activation, entry commands and environment switch in place.
 // The explicit contract and supervisor executable force a restart whenever the
 // implementation changes unless a future migration deliberately says otherwise.
 // Host credentials/name are checked separately by check_running_identity.
 // Runtime Wayland sockets and allocated subordinate IDs belong to this lifetime.
-/// Profile flag: show the host's os-release to the guest, as nspawn does.
-const HOST_OS_RELEASE_FLAG: &str = "hostOsRelease";
-
 fn supervisor_identity(profile: &Profile) -> Result<String> {
     let mut supervisor_identity = String::new();
     let append = |identity: &mut String, key: &str, value: &str| {
