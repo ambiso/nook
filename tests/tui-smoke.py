@@ -50,10 +50,16 @@ def screen(output, rows=24, columns=100):
 
 
 def select_instance(
-    binary, profiles, environment, actions, output_log=None, arguments=()
+    binary,
+    profiles,
+    environment,
+    actions,
+    output_log=None,
+    arguments=(),
+    columns=100,
 ):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
     output = bytearray()
     try:
         with subprocess.Popen(
@@ -270,6 +276,13 @@ def main():
                     unit,
                 ), unit
             assert select_instance(binary, profiles, environment, [("Nook", b"q")]) == 0
+            # The key help must stay complete when it wraps on a narrow terminal.
+            assert (
+                select_instance(
+                    binary, profiles, environment, [("q: quit", b"q")], columns=60
+                )
+                == 0
+            )
             # With --stay, the fake systemctl's failed start shows on the exit
             # screen, after the terminal reset, in red. nk asks whether the
             # alternate screen is on (DECRQM, then DA1). Answered off, as tmux

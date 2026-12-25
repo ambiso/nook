@@ -441,6 +441,16 @@ fn visible_rows<'a>(
     rows
 }
 
+/// Keep the search and fold hints on one line, so the other keys' help fits below.
+fn search_help(width: usize) -> &'static str {
+    let full = "/: search by profile or instance   ←/→: collapse/expand   Space: toggle all";
+    if full.width() <= width {
+        full
+    } else {
+        "/: search   ←/→: collapse/expand   Space: toggle all"
+    }
+}
+
 fn fold_rows(rows: &mut Vec<VisibleRow<'_>>, entries: &[Choice], collapsed: &[bool]) {
     rows.retain_mut(|row| {
         let entry = &entries[row.entry];
@@ -702,7 +712,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 let search_line = if search_draft.is_some() {
                     format!("/{active_query}_   Enter: apply   Esc: cancel   Ctrl+U: clear")
                 } else if query.is_empty() {
-                    "/: search by profile or instance   ←/→: collapse/expand   Space: toggle all".into()
+                    search_help(help_area.width.into()).into()
                 } else {
                     format!("/{query}   /: edit   Esc: clear")
                 };
