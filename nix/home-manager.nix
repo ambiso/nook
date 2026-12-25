@@ -1170,9 +1170,11 @@ let
           default = false;
           description = ''
             Install the guest system's documentation: man pages with `man`,
-            info manuals with `info`, and the NixOS manual. Off by default,
-            which keeps application sandboxes smaller and their builds
-            shorter; turn it on where you work in a shell.
+            info manuals with `info`, and packages' `/share/doc`. Off by
+            default, which keeps application sandboxes smaller and their
+            builds shorter; turn it on where you work in a shell. The NixOS
+            manual also needs `documentation.nixos.enable = true` in
+            `nixosModules`.
           '';
         };
         nixBuildLogs = lib.mkOption {
