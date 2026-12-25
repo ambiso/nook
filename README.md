@@ -625,6 +625,8 @@ appear even when only one instance is running. A missing measurement
 leaves that metric blank (—). The Directory column shows **…** if any
 instance in the group has a saved directory. **Enter** expands the group
 and selects its main instance. Press **Enter** again to launch or enter it.
+On a collapsed group, **s** stops only the main instance and **c** sets only its
+entry directory. Expand the group to act on a child.
 
 By default, leaving a shell launched from the selector exits `nk` with the
 shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
@@ -637,7 +639,7 @@ Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit
 ```
 
 **Enter** reopens the selector on the same instance, or on the first row if
-that instance is gone. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
+that instance is gone, with all groups expanded. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
 with status 0. To enable this behavior by default, set `programs.nook.stay = true`
 in Home Manager or export `NOOK_STAY=1`. Use `nk --no-stay` to turn it off for
 one run. These settings only affect the interactive selector.
