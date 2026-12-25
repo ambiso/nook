@@ -665,6 +665,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_tag_never_replaces_one_created_meanwhile() {
+        let temporary = tempfile::tempdir().unwrap();
+        let (path, directory) =
+            open_directory_beneath(temporary.path(), Path::new("volume")).unwrap();
+        let tag = path.join("CACHEDIR.TAG");
+        fs::write(path.join("other"), "other").unwrap();
+        for _ in 0..500 {
+            let created = std::thread::scope(|scope| {
+                let other = scope.spawn(|| fs::hard_link(path.join("other"), &tag).is_ok());
+                ensure_cache_tag(&directory).unwrap();
+                other.join().unwrap()
+            });
+            if created {
+                assert_eq!(fs::read_to_string(&tag).unwrap(), "other");
+            }
+            fs::remove_file(&tag).unwrap();
+        }
+    }
+
+    #[test]
     fn only_nooks_own_cache_tag_is_removed() {
         let temporary = tempfile::tempdir().unwrap();
         let (path, directory) =
