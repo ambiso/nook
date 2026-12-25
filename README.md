@@ -909,11 +909,11 @@ name exists. Borg, restic and GNU tar support the
 `--exclude-caches`. The guest can change tags on writable mounts, so check
 your backups before relying on exclusions.
 
-When `cache` is off, Nook removes a tag that carries its own signature at the
-next launch of that volume. If removal fails, launch fails because backups
-could still skip the volume. Nook warns if it cannot create or inspect a tag.
-Other tags stay in place. Nook leaves the sandbox home and `host` and
-`hostHome` sources alone. Restart a running instance to apply a change.
+When `cache` is off, Nook removes a tag of up to 4096 bytes that carries its own
+signature at the next launch of that volume. If removal fails, launch fails
+because backups could still skip the volume. Nook warns if it cannot create or
+inspect a tag. Other tags stay in place. Nook leaves the sandbox home and `host`
+and `hostHome` sources alone. Restart a running instance to apply a change.
 
 Resource limits apply at both systemd layers, so entered commands and guest
 services inherit them. For example, a workload that locks memory can use
