@@ -131,8 +131,10 @@ environment generator evaluates the same fragments from an empty environment
 before the guest user manager starts. Entry commands evaluate them again so a
 compatible live reload takes effect without restarting the manager. Values
 explicitly allow-listed with `hostEnvironment` override those static values for
-one command; Nook applies its required identity, path, display, and bus values
-last. Static values are Nix store content and must not contain secrets.
+one command. The entry script keeps them in no shell variable while the static
+environment loads, so a guest may export any name without disturbing them. Nook
+applies its required identity, path, display, and bus values last. Static values
+are Nix store content and must not contain secrets.
 
 Shell, command and GUI launches translate the host's physical current directory
 when it lies within the selected instance's backing home. Symlink aliases work.

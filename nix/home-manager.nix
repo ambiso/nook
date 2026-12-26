@@ -495,17 +495,23 @@ let
 
         # Preserve only values explicitly forwarded by the trusted entry
         # helper. Static guest values load next, forwarded caller values
-        # override them, and Nook's runtime invariants win last.
-        forwarded_names=()
-        forwarded_values=()
-        IFS=: read -r -a requested_names <<< "''${NOOK_FORWARDED_ENVIRONMENT:-}"
-        for variable in "''${requested_names[@]}"; do
-          case "$variable" in
-            ""|*[!A-Za-z0-9_]*) continue ;;
+        # override them, and Nook's runtime invariants win last. The guest
+        # may export any name, so keep the forwarded NAME=VALUE pairs in no
+        # shell variable: they go before the command in the positional
+        # parameters, with -- in between. Only the reserved
+        # NOOK_FORWARDED_ENVIRONMENT is consumed name by name.
+        set -- -- "$@"
+        NOOK_FORWARDED_ENVIRONMENT=''${NOOK_FORWARDED_ENVIRONMENT:-}:
+        while [[ -n $NOOK_FORWARDED_ENVIRONMENT ]]; do
+          set -- "''${NOOK_FORWARDED_ENVIRONMENT%%:*}" "$@"
+          NOOK_FORWARDED_ENVIRONMENT=''${NOOK_FORWARDED_ENVIRONMENT#*:}
+          case "$1" in
+            ""|*[!A-Za-z0-9_]*) shift; continue ;;
           esac
-          if [[ -v $variable ]]; then
-            forwarded_names+=("$variable")
-            forwarded_values+=("''${!variable}")
+          if [[ -v $1 ]]; then
+            set -- "$1=''${!1}" "''${@:2}"
+          else
+            shift
           fi
         done
 
@@ -531,9 +537,11 @@ let
         # folded Home Manager) in /etc/set-environment.
         . /etc/set-environment
 
-        for ((index = 0; index < ''${#forwarded_names[@]}; index++)); do
-          export "''${forwarded_names[index]}=''${forwarded_values[index]}"
+        while [[ $1 == *=* ]]; do
+          export "$1"
+          shift
         done
+        shift
         unset NOOK_FORWARDED_ENVIRONMENT
         export XDG_RUNTIME_DIR=/run/user/$EUID
 

@@ -114,13 +114,14 @@ def completion_session(socket, questions):
     )
 
 
-def launcher(args):
+def launcher(args, environment=""):
     # Deliberately supply host X11 variables; only Wayland should be forwarded.
     return as_owner(
         "WAYLAND_DISPLAY=wayland-test DISPLAY=:77 XDG_CURRENT_DESKTOP=GNOME "
         "TERM=xterm-256color COLORTERM=truecolor "
         f"NIX_PATH={shlex.quote('nixpkgs=' + NIXPKGS_PATH)} "
-        "NOOK_TEST_HOST_ENV=forwarded XAUTHORITY=/home/alice/host.xauth nk " + args
+        "NOOK_TEST_HOST_ENV=forwarded XAUTHORITY=/home/alice/host.xauth "
+        f"{environment} nk {args}"
     )
 
 
@@ -512,6 +513,36 @@ try:
         cli('launch pinned -- bash -c \'echo "${entry_directory-unset}"\'').strip()
         == "/etc"
     )
+    # Every forwarded value replaces the guest's, byte for byte, and every
+    # other guest variable reaches the command, whatever its name is.
+    text = r""" "a" 'b' $HOME $(id) `id` \n \\ * = : """
+    expected = {
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+        "XDG_CURRENT_DESKTOP": "GNOME",
+        "NOOK_TEST_HOST_ENV": "forwarded",
+        "NOOK_TEST_HOST_TEXT": text,
+        "variable": "host variable",
+        "forwarded_names": "guest names",
+        "forwarded_values": "guest values",
+        "index": "guest index",
+        "requested_names": "guest requested",
+    }
+    environment = dict(
+        line.split("=", 1)
+        for line in machine.succeed(
+            launcher(
+                "launch pinned -- env",
+                f"NOOK_TEST_HOST_TEXT={shlex.quote(text)} variable='host variable'",
+            )
+        ).splitlines()
+    )
+    actual = {name: environment.get(name) for name in expected}
+    assert actual == expected, actual
+    assert "NOOK_FORWARDED_ENVIRONMENT" not in environment
+    # The command's own arguments stay as they are.
+    arguments = cli("launch pinned -- printf '%s|' -- TERM=argument '' 'a  b'")
+    assert arguments == "--|TERM=argument||a  b|", arguments
     # pinned keeps directory completion off: no shared directory, no socket.
     cli("launch pinned -- test ! -e /run/host/directory-completion")
     cli("stop pinned")
