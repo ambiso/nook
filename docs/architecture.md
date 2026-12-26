@@ -344,6 +344,20 @@ selects an upstream desktop ID when it differs from the executable's name;
 D-Bus desktop activation is disabled so launches go through Nook. Named instances
 do not export additional desktop files and may be grouped together by the shell.
 
+If the application has no desktop file under the exported name, for example
+because a second sandbox with the same application needs a name of its own, Nook
+copies the application's own file: `<guiEntryPoint file name>.desktop`, or else
+the only one whose `Exec` runs that program. The guest still launches it by its
+original ID. The copy drops `StartupWMClass`: both sandboxes' windows carry the
+same class or app ID, and so may the same application on the host, so the desktop
+could not match them to the right launcher. It may show and group them under the
+entry with the original ID, whichever sandbox they come from, or without an icon
+if no entry matches. A sandbox that is the only one with its application can set
+`desktopFile` to the original ID instead, which keeps the class.
+
+If no desktop file or more than one runs the program, Nook generates a basic
+entry that starts it directly.
+
 Launchers pass only a desktop entry ID into the guest. A guest-side launcher
 resolves it through the guest's XDG data directories, so what an entry runs is
 decided inside the sandbox. Entries are spawned in their own `app.slice` scope

@@ -105,6 +105,10 @@
             pkgs = pkgsFor system;
             inherit home-manager;
           };
+          launcher-entries = import ./tests/launcher-entries.nix {
+            pkgs = pkgsFor system;
+            inherit home-manager;
+          };
           arch-host-profile = import ./tests/arch-host-profile.nix {
             pkgs = pkgsFor system;
             inherit home-manager;

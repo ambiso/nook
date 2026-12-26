@@ -1049,11 +1049,25 @@ let
         guiName = lib.mkOption {
           type = types.nullOr types.str;
           default = null;
+          description = ''
+            Name of the host command that launches `guiEntryPoint`. Defaults to
+            the file name of `guiEntryPoint`. Every sandbox with a
+            `guiEntryPoint` needs its own name, and it cannot be one of Nook's
+            commands, such as `nk` or `nk-<profile>`.
+          '';
         };
         desktopFile = lib.mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "Upstream desktop filename to preserve for window matching; a basic entry is generated if unavailable.";
+          description = ''
+            Upstream desktop filename to preserve for window matching.
+            Defaults to the launcher's name (see `guiName`) with `.desktop`
+            appended. Every sandbox with a `guiEntryPoint` needs its own
+            filename. If the application has no desktop file of this name, its
+            own one is copied without its window class: the one named after
+            `guiEntryPoint`, or else the only one that runs it. Without such a
+            file, a basic entry is generated.
+          '';
         };
         desktopNameSuffix = lib.mkOption {
           type = types.str;
@@ -1363,6 +1377,43 @@ let
       builtins.baseNameOf (if c.guiEntryPoint == null then name else c.guiEntryPoint);
   desktopFileFor =
     name: c: if c.desktopFile != null then c.desktopFile else "${guiNameFor name c}.desktop";
+  # Commands the launcher package installs besides the GUI launchers.
+  nookCommands = [
+    "nk"
+    "sandbox"
+  ]
+  ++ lib.concatMap (name: [
+    "nk-${name}"
+    "sandbox-${name}"
+  ]) (lib.attrNames cfg);
+  # All launchers share one output, where a repeated name would silently open
+  # another sandbox. The first sandbox of each clash reports it.
+  launcherAssertions =
+    name: sandbox:
+    let
+      guiName = guiNameFor name sandbox;
+      desktopFile = desktopFileFor name sandbox;
+      sharing =
+        nameFor: value:
+        lib.attrNames (lib.filterAttrs (other: c: c.guiEntryPoint != null && nameFor other c == value) cfg);
+      sameGuiName = sharing guiNameFor guiName;
+      sameDesktopFile = sharing desktopFileFor desktopFile;
+      unique = names: lib.length names == 1 || lib.head names != name;
+    in
+    [
+      {
+        assertion = sandbox.guiEntryPoint != null -> !(lib.elem guiName nookCommands);
+        message = "programs.nook.sandboxes.${name} would install its launcher as ${guiName}, which is one of Nook's own commands. Set programs.nook.sandboxes.${name}.guiName to another name.";
+      }
+      {
+        assertion = sandbox.guiEntryPoint != null -> unique sameGuiName;
+        message = "The sandboxes ${lib.concatStringsSep ", " sameGuiName} would install their launchers under the same name: ${guiName}. Set programs.nook.sandboxes.<name>.guiName to give each its own name.";
+      }
+      {
+        assertion = sandbox.guiEntryPoint != null -> unique sameDesktopFile;
+        message = "The sandboxes ${lib.concatStringsSep ", " sameDesktopFile} would install their desktop entries under the same name: ${desktopFile}. Set programs.nook.sandboxes.<name>.desktopFile to give each its own name; it defaults to the launcher's name with .desktop appended.";
+      }
+    ];
   catalog = pkgs.linkFarm "sandbox-profiles" (
     lib.mapAttrsToList (name: c: {
       inherit name;
@@ -1435,11 +1486,17 @@ let
                 # the upstream desktop ID for window matching; its Exec becomes
                 # the single sandbox launch command, and upstream desktop actions
                 # are dropped (their nested Exec lines would bypass the
-                # sandbox).
+                # sandbox). An application without an entry of that ID keeps
+                # its own entry under the new one, and is still launched by its
+                # original ID. The copy claims no window class: the same
+                # application elsewhere may have the original entry.
                 destination="$out/share/applications/${desktop}"
                 if [ -f "${c._appData}/share/applications/${desktop}" ]; then
                   guestCommand="${c._desktopLauncher} ${desktop}"
                   cp "${c._appData}/share/applications/${desktop}" "$destination"
+                elif original=$(bash ${./find-desktop-entry.sh} "${c._appData}/share/applications" ${lib.escapeShellArg (baseNameOf c.guiEntryPoint)}); then
+                  guestCommand="${c._desktopLauncher} $(printf %q "$original")"
+                  sed '/^StartupWMClass[ \t]*=/d' "${c._appData}/share/applications/$original" > "$destination"
                 else
                   guestCommand="${c._applicationScope} /etc/profiles/per-user/${homeConfig.home.username}/bin/${baseNameOf c.guiEntryPoint}"
                   cp "${fallbackDesktop}/share/applications/${desktop}" "$destination"
@@ -1624,6 +1681,7 @@ in
               message = "programs.nook.sandboxes.${name}.exportDesktopEntries requires a persistent main home.";
             }
           ]
+          ++ launcherAssertions name sandbox
         ) cfg
       );
       home.packages = lib.mkIf (cfg != { }) [ wrapper ];

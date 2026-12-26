@@ -1,7 +1,8 @@
 # The README's "Settings of your own": an option every sandbox declares in
 # `defaults`, which sets nook's networkArgs (pasta forwards the port, once) and
 # which the host's configuration reads (its firewall opens the ports of the
-# sandboxes that have a network, while nook is on).
+# sandboxes that have a network, while nook is on). Also the names of the GUI
+# launchers, which no two sandboxes can share.
 { pkgs, home-manager }:
 let
   lib = pkgs.lib;
@@ -132,7 +133,75 @@ let
         }).home-manager.users.alice.programs.nook.sandboxes.dev.ports.udp
         true
     )).success;
+
+  # Every launcher needs its own name: a repeated one would open another
+  # sandbox. Each clash is reported once, and only while nook is on.
+  launcherErrors =
+    enable: sandboxes:
+    map (a: a.message) (
+      lib.filter (a: !a.assertion)
+        (evaluate enable (lib.mapAttrs (_: extra: sandbox // extra) sandboxes))
+        .home-manager.users.alice.assertions
+    );
+  recorder.guiEntryPoint = "/bin/recorder";
+  sharedCommand = {
+    mail = recorder // {
+      desktopFile = "mail.desktop";
+    };
+    web = recorder // {
+      desktopFile = "web.desktop";
+    };
+    work = recorder;
+  };
+  sharedCommandError = "The sandboxes mail, web, work would install their launchers under the same name: recorder. Set programs.nook.sandboxes.<name>.guiName to give each its own name.";
+  sharedDesktopFile = {
+    mail = recorder // {
+      guiName = "mail";
+      desktopFile = "recorder.desktop";
+    };
+    # Named recorder.desktop by default.
+    work = recorder;
+  };
+  sharedDesktopFileError = "The sandboxes mail, work would install their desktop entries under the same name: recorder.desktop. Set programs.nook.sandboxes.<name>.desktopFile to give each its own name; it defaults to the launcher's name with .desktop appended.";
+  commandError =
+    guiName:
+    "programs.nook.sandboxes.mail would install its launcher as ${guiName}, which is one of Nook's own commands. Set programs.nook.sandboxes.mail.guiName to another name.";
+  takesCommand = guiName: {
+    mail = recorder // {
+      inherit guiName;
+    };
+    work = { };
+  };
 in
+assert launcherErrors true sharedCommand == [ sharedCommandError ];
+assert launcherErrors false sharedCommand == [ ];
+# The same sandboxes, fixed with guiName.
+assert
+  launcherErrors true (
+    lib.mapAttrs (name: extra: extra // { guiName = "recorder-${name}"; }) sharedCommand
+  ) == [ ];
+assert launcherErrors true sharedDesktopFile == [ sharedDesktopFileError ];
+assert
+  launcherErrors true (lib.recursiveUpdate sharedDesktopFile { work.desktopFile = "work.desktop"; })
+  == [ ];
+assert lib.all (guiName: launcherErrors true (takesCommand guiName) == [ (commandError guiName) ]) [
+  "nk"
+  "sandbox"
+  "nk-mail"
+  "nk-work"
+  "sandbox-work"
+];
+# Free names: no sandbox `other` exists, and without a guiEntryPoint nothing
+# is installed under guiName or desktopFile.
+assert launcherErrors true (takesCommand "nk-other") == [ ];
+assert
+  launcherErrors true {
+    mail = recorder;
+    work = {
+      guiName = "recorder";
+      desktopFile = "recorder.desktop";
+    };
+  } == [ ];
 assert
   lib.sort lib.lessThan (lib.unique host.networking.firewall.allowedUDPPorts) == [
     6000

@@ -139,6 +139,17 @@ let
     DBusActivatable=1
     DESKTOP
   '';
+  # Its desktop entry has another name than its program.
+  namedGuiApp = pkgs.runCommand "sandbox-named-gui-test" { } ''
+    mkdir -p "$out/bin" "$out/share/applications"
+    ln -s ${longRunningGui "named-gui"} "$out/bin/named-gui"
+    cat > "$out/share/applications/org.example.NamedGui.desktop" <<'DESKTOP'
+    [Desktop Entry]
+    Type=Application
+    Name=Named GUI Check
+    Exec=named-gui %U
+    DESKTOP
+  '';
   # Installed into the guest's packages; its desktop entry is created at
   # runtime inside the guest, as a game launcher would.
   exportedGame = pkgs.runCommand "sandbox-exported-game" { } ''
@@ -566,6 +577,15 @@ pkgs.testers.runNixOSTest {
         network = false;
         guiEntryPoint = "/bin/fallback-gui";
         packages = [ (pkgs.writeShellScriptBin "fallback-gui" "echo 'fallback GUI started'") ];
+      };
+      programs.nook.sandboxes.renamed-gui = {
+        persistent = false;
+        gpu = false;
+        audio = false;
+        network = false;
+        guiEntryPoint = "/bin/named-gui";
+        guiName = "renamed-gui";
+        packages = [ namedGuiApp ];
       };
       programs.nook.sandboxes.plain-gui = {
         persistent = false;

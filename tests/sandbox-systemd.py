@@ -995,6 +995,26 @@ for desktop_id, query in [
     # These are the generated per-profile launch wrappers (what GNOME's
     # desktop entries exec), not nk subcommands.
     assert "fallback GUI started" in machine.succeed(as_owner("fallback-gui"))
+    # A launcher with a name of its own starts the application's entry, by the
+    # name it has in the guest.
+    machine.succeed(
+        as_owner("WAYLAND_DISPLAY=wayland-test renamed-gui > /dev/null 2>&1")
+    )
+    cli(
+        "launch renamed-gui -- bash -euc "
+        + shlex.quote(
+            r"""
+            pid_file="$XDG_RUNTIME_DIR/named-gui.pid"
+            for _ in $(seq 50); do
+              test -s "$pid_file" && break
+              sleep 0.2
+            done
+            tr '\0' '\n' < "/proc/$(cat "$pid_file")/environ" |
+              grep '^GIO_LAUNCHED_DESKTOP_FILE=/.*/org\.example\.NamedGui\.desktop$'
+            """
+        )
+    )
+    cli("stop renamed-gui")
     # Desktop launchers return once the application has started, through
     # D-Bus activation or by spawning its Exec line. Either way the
     # application must reach the compositor and keep running after the entry
