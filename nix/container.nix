@@ -409,8 +409,8 @@ in
   };
   # Guest backend packages can bring in a second frontend. Only the bridge
   # should own Desktop and Documents on the user bus.
-  systemd.user.services.xdg-desktop-portal.enable = lib.mkIf portals false;
-  systemd.user.services.xdg-document-portal.enable = lib.mkIf portals false;
+  systemd.user.services.xdg-desktop-portal = lib.mkIf portals { enable = false; };
+  systemd.user.services.xdg-document-portal = lib.mkIf portals { enable = false; };
   systemd.user.services.sandbox-portals = lib.mkIf portals {
     description = "Host desktop portals on the sandbox session bus";
     wantedBy = [ "default.target" ];

@@ -237,8 +237,9 @@ For a KDE host, check the selected backend in the host session separately.
    pass through the bridge.
 2. In host mode, select the host file and check that its guest path is
    under `$XDG_RUNTIME_DIR/doc`. Verify that a sibling file was not granted.
-   In guest mode, verify Luciole sees the guest home and saves there.
-   Repeat with KDE as the guest backend. Check the contents from both sides.
+   In guest mode, verify the GTK picker sees the guest home and saves there.
+   Repeat with KDE as the guest backend, and with Luciole if your nixpkgs has
+   it. Check the contents from both sides.
 3. In ask mode, press Enter to choose Guest. Choose Host next, then reopen
    the dialog. Host should have focus. Escape should open neither picker.
    A second instance should start on Guest. Stop and restart the first

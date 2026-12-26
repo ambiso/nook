@@ -225,6 +225,7 @@ pkgs.testers.runNixOSTest {
       updated.configuration.home-manager.users.alice.programs.nook.sandboxes = {
         check = {
           environment.NOOK_TEST_REVISION = pkgs.lib.mkForce "updated";
+          portals.fileChooser = "guest";
           homeManagerModules = [
             {
               home.file.reload-version.text = "updated\n";

@@ -36,8 +36,32 @@ let
   portalHome =
     portals:
     (evaluate {
-      home-manager.users.alice.programs.nook.sandboxes.dev = { inherit portals; };
+      home-manager.users.alice = {
+        _file = "/sandbox.nix";
+        programs.nook.sandboxes.dev = { inherit portals; };
+      };
     }).home-manager.users.alice;
+  portalWarning =
+    file: value: names:
+    "programs.nook: `portals = ${value};` in ${file} is deprecated; write `portals.enable = ${value};` instead. Affected sandboxes: ${names}.";
+  # A store path, as in a module imported from a flake input.
+  sharedModule = "${pkgs.emptyFile}/shared.nix";
+  sharedFile = "${sharedModule}, via option home-manager.users.alice.programs.nook.defaults";
+  # The warnings with `portals = true;` in `defaults`, in sharedModule.
+  sharedPortalWarnings =
+    nook:
+    (evaluate {
+      home-manager.users.alice.imports = [
+        {
+          _file = sharedModule;
+          programs.nook.defaults.portals = true;
+        }
+        {
+          _file = "/sandbox.nix";
+          programs = { inherit nook; };
+        }
+      ];
+    }).home-manager.users.alice.warnings;
   portalMigration =
     enable:
     let
@@ -47,7 +71,7 @@ let
       profile = home: home.programs.nook.sandboxes.dev._profile.drvPath;
     in
     legacy.warnings == [
-      "programs.nook.sandboxes.dev: `portals = ${value};` is deprecated. Use `portals.enable = ${value};` instead."
+      (portalWarning "/sandbox.nix" value "dev")
     ]
     && current.warnings == [ ]
     && current.programs.nook.sandboxes.dev.portals.enable == enable
@@ -198,6 +222,25 @@ assert
   (chooserEnvironment "ask").NOOK_ASK_CHOOSER
   == "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
 assert (chooserEnvironment "ask").NOOK_SANDBOX == "dev";
+# A definition is reported once, with its own file, however many sandboxes
+# inherit it.
+assert sharedPortalWarnings { } == [ (portalWarning sharedFile "true" "dev") ];
+assert
+  sharedPortalWarnings { sandboxes.other = { }; }
+  == [ (portalWarning sharedFile "true" "dev, other") ];
+assert
+  sharedPortalWarnings {
+    sandboxes.dev.portals = true;
+    sandboxes.other = { };
+  } == [
+    (portalWarning sharedFile "true" "dev, other")
+    (portalWarning "/sandbox.nix" "true" "dev")
+  ];
+assert
+  sharedPortalWarnings {
+    enable = lib.mkForce false;
+    sandboxes.dev.portals = true;
+  } == [ ];
 # This check forces the guest derivation as well as host unit evaluation: an
 # accidental dependency on nullable NixOS IDs must fail without booting a VM.
 assert lib.any (
@@ -224,6 +267,12 @@ assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory
 assert
   completionOn.home-manager.users.alice.programs.nook.sandboxes.dev._container.systemd.user.sockets
     ? sandbox-directory-completion;
+# The portal frontends are masked for the bridge only. Without portals, the
+# guest gets no units for them.
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-desktop-portal);
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-document-portal);
+assert !configuredPreferences.systemd.user.services.xdg-desktop-portal.enable;
+assert !configuredPreferences.systemd.user.services.xdg-document-portal.enable;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);

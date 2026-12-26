@@ -1304,6 +1304,11 @@ let
           readOnly = true;
           internal = true;
         };
+        _booleanPortals = lib.mkOption {
+          type = types.listOf types.raw;
+          readOnly = true;
+          internal = true;
+        };
         _profile = lib.mkOption {
           type = types.package;
           readOnly = true;
@@ -1344,18 +1349,17 @@ let
           # guest's read-only host store mount.
           ++ lib.optional nixEnabled "NIX_PATH"
         );
-        _warnings =
-          map (
-            enable:
-            let
-              value = lib.boolToString enable;
-            in
-            "programs.nook.sandboxes.${name}: `portals = ${value};` is deprecated. Use `portals.enable = ${value};` instead."
-          ) (builtins.filter builtins.isBool options.portals.definitions)
-          ++ lib.optionals ownPkgs (
-            plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
-            ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
-          );
+        _warnings = lib.optionals ownPkgs (
+          plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
+          ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
+        );
+        # Every sandbox sees the definitions it inherits from `defaults`, so
+        # the owner's configuration turns these into warnings, not the sandbox.
+        _booleanPortals = map (def: {
+          inherit name;
+          inherit (def) file;
+          value = lib.boolToString def.value;
+        }) (builtins.filter (def: builtins.isBool def.value) options.portals.definitionsWithLocations);
         _profile = profile;
         _container = container;
         _appData = appData;
@@ -1365,6 +1369,26 @@ let
       };
     };
   cfg = outer.sandboxes;
+  # One warning for each file and value, however many sandboxes it reaches.
+  booleanPortalWarnings =
+    lib.mapAttrsToList
+      (
+        _: definitions:
+        let
+          inherit (lib.head definitions) file value;
+          names = lib.unique (map (def: def.name) definitions);
+        in
+        "programs.nook: `portals = ${value};`${
+          lib.optionalString (file != "<unknown-file>") " in ${file}"
+        } is deprecated; write `portals.enable = ${value};` instead. Affected sandboxes: ${lib.concatStringsSep ", " names}."
+      )
+      (
+        # A module imported from a store path has a file with string context, which
+        # attribute names can't have.
+        lib.groupBy (def: builtins.unsafeDiscardStringContext "${def.file} ${def.value}") (
+          lib.concatMap (sandbox: sandbox._booleanPortals) (lib.attrValues cfg)
+        )
+      );
   guiNameFor =
     name: c:
     if c.guiName != null then
@@ -1606,7 +1630,7 @@ in
       '';
     })
     (lib.mkIf outer.enable {
-      warnings = lib.concatMap (sandbox: sandbox._warnings) (lib.attrValues cfg);
+      warnings = booleanPortalWarnings ++ lib.concatMap (sandbox: sandbox._warnings) (lib.attrValues cfg);
       assertions = lib.concatLists (
         lib.mapAttrsToList (
           name: sandbox:

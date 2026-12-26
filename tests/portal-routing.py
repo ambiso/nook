@@ -23,7 +23,8 @@ parser.add_argument("--host-bus", help=argparse.SUPPRESS)
 args = parser.parse_args()
 if args.host_bus is None:
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, HOME=tmp, XDG_RUNTIME_DIR=tmp)
+        # Start clean: the caller's session must not reach the bridge.
+        env = {"PATH": os.environ["PATH"], "HOME": tmp, "XDG_RUNTIME_DIR": tmp}
         # Nix builds have no /etc/dbus-1/session.conf. Exclude activation
         # directories so only the test's own services can answer.
         config = Path(tmp) / "session.conf"
@@ -235,6 +236,8 @@ def check():
         choose("explicit", choice="host")
         choose("dismiss", choice="cancel")
         choose("again")
+    # Both fall back to the host, which answers "fail" before its method reply
+    # and leaves the bus with "exit" pending.
     choose("fail")
     choose("exit")
     log = (root / "STATE_HOME/nook/portals.log").read_text()
@@ -258,12 +261,9 @@ for name in ("missing", "test"):
         f"[portal]\nDBusName={prefix}{name}\nInterfaces={backend};\n"
     )
 os.environ.update(NOOK_GUEST_CHOOSER="1", NOOK_SANDBOX="dev")
-os.environ.pop("NOOK_ASK_CHOOSER", None)
 if args.ask:
     helper = root / "ask"
-    helper.write_text(
-        '#!/bin/sh\necho "$@" >> "$HOME/prompts"\ncat "$HOME/choice"\n'
-    )
+    helper.write_text('#!/bin/sh\necho "$@" >> "$HOME/prompts"\ncat "$HOME/choice"\n')
     helper.chmod(0o700)
     os.environ["NOOK_ASK_CHOOSER"] = str(helper)
 with subprocess.Popen([args.nk, "--portal-bridge", args.host_bus]) as bridge:
