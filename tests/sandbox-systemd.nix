@@ -613,6 +613,17 @@ pkgs.testers.runNixOSTest {
         audio = false;
         network = false;
         resume = true;
+        # Names the guest launchers could use for themselves. The guest's
+        # values must reach the programs they start.
+        nixosModules = [
+          {
+            environment.variables = {
+              directory = "guest-directory";
+              entry = "guest-entry";
+              id = "guest-id";
+            };
+          }
+        ];
       };
       programs.nook.sandboxes.no-appearance = {
         hostSessionBus = false;
