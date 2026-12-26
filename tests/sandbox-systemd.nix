@@ -383,7 +383,7 @@ pkgs.testers.runNixOSTest {
         ];
         devicePatterns = [ "/dev/sandbox-hotplug*" ];
         hostSessionBus = false;
-        portals = true;
+        portals.enable = true;
         # Extra application permissions must not replace portal access.
         sessionBusPolicies."org.freedesktop.secrets" = "talk";
         dnsSearch = [ "sandbox.test" ];
@@ -537,7 +537,7 @@ pkgs.testers.runNixOSTest {
         ];
       };
       programs.nook.sandboxes.direct = {
-        portals = true;
+        portals.enable = true;
         hostSessionBus = true;
         gpu = false;
         audio = false;
