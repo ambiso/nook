@@ -1,6 +1,7 @@
 use crate::{
     config::{
-        Mount, MountSource, Profile, Result, safe_mount, valid_instance, valid_invocation_id,
+        ManagedVolume, Mount, MountSource, Profile, Result, safe_mount, valid_instance,
+        valid_invocation_id,
     },
     device_rules::{Access, Rules},
     directory_completion, host_paths,
@@ -324,6 +325,7 @@ fn restart_required(instance: &str, reason: impl std::fmt::Display) -> Result<i3
 #[cfg(test)]
 mod reload_tests {
     use super::{MountSource, Profile, reload_restart_reason, supervisor_identity};
+    use crate::config::ManagedVolume;
     use crate::directory_completion;
     use std::{fs, path::Path};
 
@@ -404,6 +406,24 @@ mod reload_tests {
                 && identity.contains("device\0host:/dev/dri\0/dev/dri\0")
                 && identity.contains("rw\0host:/source\0/target\0")
         );
+    }
+
+    #[test]
+    fn supervisor_identity_changes_when_a_volume_becomes_a_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = write_profile(root.path());
+        let volume = |cache| {
+            MountSource::InstancePath(ManagedVolume {
+                path: "volumes/store".into(),
+                cache,
+            })
+        };
+        profile.mounts[0].source = volume(false);
+        let plain = supervisor_identity(&profile).unwrap();
+        // Records without the flag keep the identity they had before it.
+        assert!(plain.contains("rw\0instance:volumes/store\0/target\0"));
+        profile.mounts[0].source = volume(true);
+        assert_ne!(plain, supervisor_identity(&profile).unwrap());
     }
 
     #[test]
@@ -969,27 +989,19 @@ fn resolve_managed_mounts(
             let source = match &mount.source {
                 MountSource::Path(path) => MountSource::Path(path.clone()),
                 MountSource::HostHome(path) => MountSource::HostHome(path.clone()),
-                MountSource::ProfilePath(relative) => {
+                MountSource::ProfilePath(volume) => {
                     let path = as_user(profile, || {
-                        crate::storage::ensure_directory_beneath(
-                            state,
-                            &Path::new("shared").join(relative),
-                        )
+                        managed_volume(state, Path::new("shared"), volume)
                     })?;
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
-                MountSource::InstancePath(relative) => {
+                MountSource::InstancePath(volume) => {
                     let path = if persistent_home.is_some() {
                         // Main and named instances have the same storage model.
                         // Keeping the instance name in the path also makes the
                         // lifecycle boundary apparent during manual inspection.
                         let instance_root = Path::new("instances").join(instance);
-                        as_user(profile, || {
-                            crate::storage::ensure_directory_beneath(
-                                state,
-                                &instance_root.join(relative),
-                            )
-                        })?
+                        as_user(profile, || managed_volume(state, &instance_root, volume))?
                     } else {
                         // RuntimeDirectory is root-owned so unprivileged clients
                         // cannot replace the anchor before the supervisor opens it.
@@ -998,9 +1010,7 @@ fn resolve_managed_mounts(
                         let anchor = runtime.join("volumes");
                         fs::create_dir_all(&anchor)?;
                         own(&anchor, profile.host_uid()?, profile.host_gid()?)?;
-                        as_user(profile, || {
-                            crate::storage::ensure_directory_beneath(&anchor, Path::new(relative))
-                        })?
+                        as_user(profile, || managed_volume(&anchor, Path::new(""), volume))?
                     };
                     MountSource::Path(path.to_string_lossy().into_owned())
                 }
@@ -1012,6 +1022,29 @@ fn resolve_managed_mounts(
             })
         })
         .collect()
+}
+
+/// Resolve the mount as its owner. Only named volumes participate in cache
+/// tagging. The implicit instance home shares the storage layout but has
+/// no cache option, so leave its contents alone.
+fn managed_volume(anchor: &Path, parent: &Path, volume: &ManagedVolume) -> Result<PathBuf> {
+    let relative = parent.join(&volume.path);
+    let (path, directory) = crate::storage::open_directory_beneath(anchor, &relative)?;
+    if !volume.path.starts_with("volumes/") {
+        return Ok(path);
+    }
+
+    // Missing a tag costs backup space. Leaving our tag behind can instead
+    // cause a backup to omit data the owner now intends to keep.
+    let tag = path.join("CACHEDIR.TAG");
+    if volume.cache {
+        if let Err(error) = crate::storage::ensure_cache_tag(&directory) {
+            eprintln!("nook-root: cannot write {}: {error}", tag.display());
+        }
+    } else {
+        crate::storage::remove_cache_tag(&directory, &tag)?;
+    }
+    Ok(path)
 }
 
 fn validate_and_order_mounts(mounts: &mut [Mount]) -> Result<()> {

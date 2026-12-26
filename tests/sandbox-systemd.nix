@@ -469,11 +469,18 @@ pkgs.testers.runNixOSTest {
           profile-shared = {
             source.scope = "profile";
             target = "/volumes/profile";
+            cache = true;
+          };
+          profile-plain = {
+            readOnly = true;
+            source.scope = "profile";
+            target = "/volumes/plain";
           };
           instance-private = {
             # Instance scope is the default. It follows the home lifecycle:
             # persistent for main/named homes and temporary for ephemeral ones.
             target = "/volumes/instance";
+            cache = true;
           };
         };
         homeManagerModules = [

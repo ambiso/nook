@@ -112,8 +112,27 @@ pub struct Mount {
 pub enum MountSource {
     Path(String),
     HostHome(String),
-    ProfilePath(String),
-    InstancePath(String),
+    ProfilePath(ManagedVolume),
+    InstancePath(ManagedVolume),
+}
+
+/// A profile or instance volume: its path below the scope's storage, and
+/// whether nook marks it as a cache directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedVolume {
+    pub path: String,
+    pub cache: bool,
+}
+
+impl fmt::Display for ManagedVolume {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Volume paths never contain `:`, so the suffix is unambiguous.
+        write!(formatter, "{}", self.path)?;
+        if self.cache {
+            write!(formatter, ":cache")?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Display for MountSource {
@@ -121,8 +140,8 @@ impl fmt::Display for MountSource {
         match self {
             Self::Path(path) => write!(formatter, "host:{path}"),
             Self::HostHome(path) => write!(formatter, "host-home:{path}"),
-            Self::ProfilePath(path) => write!(formatter, "profile:{path}"),
-            Self::InstancePath(path) => write!(formatter, "instance:{path}"),
+            Self::ProfilePath(volume) => write!(formatter, "profile:{volume}"),
+            Self::InstancePath(volume) => write!(formatter, "instance:{volume}"),
         }
     }
 }
@@ -481,9 +500,21 @@ impl Profile {
                 return Err("invalid mount record".into());
             }
             let (source, target) = if versioned && matches!(fields[0], "ro" | "rw") {
-                if fields.len() != 4 {
-                    return Err("invalid versioned mount record".into());
-                }
+                // A fifth field marks a managed volume as a cache directory.
+                let cache = match fields.len() {
+                    4 => false,
+                    5 if fields[4] == "cache"
+                        && matches!(fields[1], "profile" | "instance")
+                        && fields[2].starts_with("volumes/") =>
+                    {
+                        true
+                    }
+                    _ => return Err("invalid versioned mount record".into()),
+                };
+                let volume = || ManagedVolume {
+                    path: fields[2].into(),
+                    cache,
+                };
                 let source = match fields[1] {
                     "host" => MountSource::Path(fields[2].replace(
                         "@host-runtime@",
@@ -496,10 +527,10 @@ impl Profile {
                         MountSource::HostHome(fields[2].into())
                     }
                     "profile" if valid_relative_mount_syntax(fields[2]) => {
-                        MountSource::ProfilePath(fields[2].into())
+                        MountSource::ProfilePath(volume())
                     }
                     "instance" if valid_relative_mount_syntax(fields[2]) => {
-                        MountSource::InstancePath(fields[2].into())
+                        MountSource::InstancePath(volume())
                     }
                     _ => return Err("invalid mount source scope or path".into()),
                 };
@@ -1064,6 +1095,57 @@ mod tests {
         }
         assert!(safe_mount("/home/me/Projects", "/home/me/Projects").is_ok());
         assert!(safe_mount("/run/user/1000/wayland-0", "/run/host/wayland-0").is_ok());
+    }
+
+    #[test]
+    fn mount_records_mark_only_managed_volumes_as_caches() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["session-rules", "system-rules", "pasta"] {
+            fs::write(root.path().join(name), "").unwrap();
+        }
+        fs::write(
+            root.path().join("profile"),
+            "name\tdev\nusername\tuser\nuid\t1000\ngid\t100\nhome\t/home/user\nstate\t/state\n",
+        )
+        .unwrap();
+        let load = |records: &str| {
+            fs::write(
+                root.path().join("mounts"),
+                format!("nook-mounts-v2\n{records}"),
+            )
+            .unwrap();
+            Profile::load(root.path()).map(|profile| profile.mounts)
+        };
+        let mounts = load(concat!(
+            "rw\tprofile\tvolumes/store\t/a\tcache\n",
+            "ro\tinstance\tvolumes/nix\t/b\tcache\n",
+            "rw\tinstance\tvolumes/data\t/c\n",
+        ))
+        .unwrap();
+        let volume = |path: &str, cache| ManagedVolume {
+            path: path.into(),
+            cache,
+        };
+        assert_eq!(
+            mounts.iter().map(|mount| &mount.source).collect::<Vec<_>>(),
+            [
+                &MountSource::ProfilePath(volume("volumes/store", true)),
+                &MountSource::InstancePath(volume("volumes/nix", true)),
+                &MountSource::InstancePath(volume("volumes/data", false)),
+            ]
+        );
+        assert_eq!(mounts[0].source.to_string(), "profile:volumes/store:cache");
+        assert_eq!(mounts[2].source.to_string(), "instance:volumes/data");
+        for record in [
+            "rw\tinstance\thome\t/home/user\tcache\n",
+            "rw\thost\t/source\t/a\tcache\n",
+            "rw\thost-home\tProjects\t/a\tcache\n",
+            "rw\tprofile\tvolumes/store\t/a\tCache\n",
+            "rw\tprofile\tvolumes/store\t/a\t\n",
+            "rw\tprofile\tvolumes/store\t/a\tcache\tcache\n",
+        ] {
+            assert!(load(record).is_err(), "{record:?}");
+        }
     }
 
     #[test]
