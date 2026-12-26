@@ -625,8 +625,8 @@ appear even when only one instance is running. A missing measurement
 leaves that metric blank (—). The Directory column shows **…** if any
 instance in the group has a saved directory. **Enter** expands the group
 and selects its main instance. Press **Enter** again to launch or enter it.
-On a collapsed group, **s** stops only the main instance and **c** sets only its
-entry directory. Expand the group to act on a child.
+**s** also only expands a collapsed group; press it again to stop the selected
+instance. **c** sets the entry directory of the main instance.
 
 By default, leaving a shell launched from the selector exits `nk` with the
 shell's status. With `nk --stay`, Nook resets the terminal's colors and modes

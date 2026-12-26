@@ -208,8 +208,8 @@ def main():
         osc = "\x1b]11;?\x07"
         color = b"\x1b]11;rgb:1c1c/cccc/0000\x1b\\"
         cases = [
-            ([("Nook", b" "), ("Enter: expand", b"\r\r")], names[0], "main"),
-            ([("Nook", b" "), ("Enter: expand", b"\rj\r")], names[0], "n-saved"),
+            ([("Nook", b" "), ("Enter/s: expand", b"\r\r")], names[0], "main"),
+            ([("Nook", b" "), ("Enter/s: expand", b"\rj\r")], names[0], "n-saved"),
             ([(osc, b"j" + color + b"\r")], names[0], "n-saved"),
             ([("Nook", color + b"j\r")], names[0], "n-saved"),
             ([(osc, color[:3]), ("Nook", color[3:] + b"j\r")], names[0], "n-saved"),
@@ -397,6 +397,27 @@ def main():
                 rf"sandbox-{owner_key()}-{re.escape(names[0])}@main\.service",
                 stop_arguments[1],
             ), stop_arguments
+            stopped.unlink()
+            # On a collapsed group the first s only expands it. The next one
+            # stops the selected instance, here the child.
+            stopped.with_suffix(".samples").unlink()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment
+                    | {"NOOK_SMOKE_STATE": "active", "NOOK_SMOKE_STOP_TRANSITION": "1"},
+                    [
+                        ("Nook", b" "),
+                        ("Enter/s: expand", b"sjs"),
+                        ("stopping…", b"q"),
+                    ],
+                )
+                == 0
+            )
+            assert [json.loads(line) for line in stopped.read_text().splitlines()] == [
+                ["--no-block", f"sandbox-{owner_key()}-{names[0]}@n-saved.service"]
+            ]
             stopped.unlink()
             result = subprocess.run(
                 [

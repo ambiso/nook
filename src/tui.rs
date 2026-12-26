@@ -719,7 +719,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                 let help = status.as_deref().unwrap_or(if visible.is_empty() {
                     "No matching instances"
                 } else if on_group {
-                    "↑/↓ j/k: select   Enter: expand   n: named   e: ephemeral   c: cwd   s: stop   q: quit"
+                    "↑/↓ j/k: select   Enter/s: expand   n: named   e: ephemeral   c: cwd   q: quit"
                 } else {
                     "↑/↓ j/k: select   Enter: launch/enter   n: named   e: ephemeral   c: cwd   s: stop   d: delete   q: quit"
                 });
@@ -939,7 +939,8 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                             selection.select(Some(selectable[previous]));
                         }
                     }
-                    KeyCode::Enter if on_group => {
+                    // Stopping only main here could look like stopping the group.
+                    KeyCode::Enter | KeyCode::Char('s') if on_group => {
                         if let Some(choice) = selected_choice {
                             collapsed[choice.profile] = false;
                         }
