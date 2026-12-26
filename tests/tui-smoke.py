@@ -50,10 +50,16 @@ def screen(output, rows=24, columns=100):
 
 
 def select_instance(
-    binary, profiles, environment, actions, output_log=None, arguments=()
+    binary,
+    profiles,
+    environment,
+    actions,
+    output_log=None,
+    arguments=(),
+    columns=100,
 ):
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
     output = bytearray()
     try:
         with subprocess.Popen(
@@ -202,6 +208,8 @@ def main():
         osc = "\x1b]11;?\x07"
         color = b"\x1b]11;rgb:1c1c/cccc/0000\x1b\\"
         cases = [
+            ([("Nook", b" "), ("Enter/s: expand", b"\r\r")], names[0], "main"),
+            ([("Nook", b" "), ("Enter/s: expand", b"\rj\r")], names[0], "n-saved"),
             ([(osc, b"j" + color + b"\r")], names[0], "n-saved"),
             ([("Nook", color + b"j\r")], names[0], "n-saved"),
             ([(osc, color[:3]), ("Nook", color[3:] + b"j\r")], names[0], "n-saved"),
@@ -268,6 +276,13 @@ def main():
                     unit,
                 ), unit
             assert select_instance(binary, profiles, environment, [("Nook", b"q")]) == 0
+            # The key help must stay complete when it wraps on a narrow terminal.
+            assert (
+                select_instance(
+                    binary, profiles, environment, [("q: quit", b"q")], columns=60
+                )
+                == 0
+            )
             # With --stay, the fake systemctl's failed start shows on the exit
             # screen, after the terminal reset, in red. nk asks whether the
             # alternate screen is on (DECRQM, then DA1). Answered off, as tmux
@@ -306,6 +321,34 @@ def main():
             hint = stay_text.index("Enter: back to Nook", left)
             reopened = stay_text[hint + len("Enter: back to Nook") :]
             assert "\x1b[?1049h" in reopened and "Nook" in reopened, reopened
+            # Groups stay collapsed on return. The child launched through search
+            # is hidden, so its group is selected: Enter expands it, s stops main.
+            fold_output = bytearray()
+            stopped.unlink(missing_ok=True)
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [
+                        ("Nook", b" "),
+                        ("Enter/s: expand", f"/{names[1]} n-saved\r\r".encode()),
+                        (query, normal_screen),
+                        ("back to Nook", b"\r\rsq"),
+                    ],
+                    fold_output,
+                    ["--stay"],
+                )
+                == 0
+            )
+            fold_text = fold_output.decode(errors="replace")
+            reopened = fold_text[fold_text.rindex("\x1b[?1049h") :]
+            assert all(f"▸ {name}" in reopened for name in names), reopened
+            assert json.loads(started.read_text())[0].endswith("@n-saved.service")
+            assert [json.loads(line) for line in stopped.read_text().splitlines()] == [
+                ["--no-block", f"sandbox-{owner_key()}-{names[1]}@main.service"]
+            ]
+            stopped.unlink()
             # Answered with DA1 only, as zellij does, nk leaves the alternate
             # screen with 1049, which zellij needs after a crashed program.
             unknown_output = bytearray()
@@ -382,6 +425,27 @@ def main():
                 rf"sandbox-{owner_key()}-{re.escape(names[0])}@main\.service",
                 stop_arguments[1],
             ), stop_arguments
+            stopped.unlink()
+            # On a collapsed group the first s only expands it. The next one
+            # stops the selected instance, here the child.
+            stopped.with_suffix(".samples").unlink()
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment
+                    | {"NOOK_SMOKE_STATE": "active", "NOOK_SMOKE_STOP_TRANSITION": "1"},
+                    [
+                        ("Nook", b" "),
+                        ("Enter/s: expand", b"sjs"),
+                        ("stopping…", b"q"),
+                    ],
+                )
+                == 0
+            )
+            assert [json.loads(line) for line in stopped.read_text().splitlines()] == [
+                ["--no-block", f"sandbox-{owner_key()}-{names[0]}@n-saved.service"]
+            ]
             stopped.unlink()
             result = subprocess.run(
                 [
