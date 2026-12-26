@@ -233,6 +233,7 @@ den.aspects.gaming.nook = {
 };
 den.aspects.dev.nook = {
   nix = true;
+  documentation = true;
   podman = true;
   devices = [ "/dev/kvm" ];
 };
@@ -445,6 +446,7 @@ the sandbox.
   den.aspects."nook:dev" = {
     nook = {
       nix = true;
+      documentation = true;
       podman = true;
       portals = true;
       startX = true;

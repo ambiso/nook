@@ -26,6 +26,7 @@ programs.nook = {
     packages = [ pkgs.git pkgs.postgresql ];
     podman = true;
     nix = true;
+    documentation = true;
     hostSessionBus = false;
     homeManagerModules = [ ./development-home.nix ];
     nixosModules = [ ./development-services.nix ];

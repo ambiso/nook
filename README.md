@@ -114,6 +114,7 @@ in
     sandboxes.dev = {
       packages = with pkgs; [ git ripgrep rustup qemu perf ];
       nix = true;
+      documentation = true; # man and info in the guest.
       podman = true;
       portals = true;
       startX = true;
@@ -347,6 +348,19 @@ Use `nix-log` in that sandbox like `nix log`, for example
 the untrusted daemon connection. Build logs can contain paths, command lines,
 and build output from every host user and sandbox. Set `nixBuildLogs = false`
 to retain Nix access without exposing them.
+
+Sandboxes come without man pages and info manuals, which keeps application
+sandboxes small. Turn them on where you work in a shell:
+
+```nix
+programs.nook.sandboxes.dev.documentation = true;
+```
+
+While documentation is off, Home Manager in the guest leaves out its `man` and
+the `home-configuration.nix` man page too.
+
+The NixOS manual and `nixos-help` stay out, as in other NixOS containers. Add
+them with `documentation.nixos.enable = true` in the sandbox's `nixosModules`.
 
 Guest Home Manager modules can also set `dconf.settings`: Nook provides the
 native guest dconf service. This configures the guest's database, separately

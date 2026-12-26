@@ -1565,6 +1565,9 @@ for desktop_id, query in [
     cli("launch fallback --name project -- bash -ec 'touch ~/saved'")
     cli("stop fallback --name project")
     cli("launch fallback --name project -- bash -ec 'test -e ~/saved'")
+    # Documentation is off unless a sandbox asks for it, as check does.
+    cli("launch fallback --name project -- bash -c '! command -v man'")
+    inside("command -v man && man -w ls")
     cli("stop fallback --name project")
 
     # Another user cannot start an owner's unit or use its privileged entry.

@@ -20,6 +20,7 @@
   nixBuildLogs,
   nixEnabled,
   dnsSearch,
+  documentation,
   launcher,
   devicePatterns,
   resourceLimits,
@@ -304,6 +305,12 @@ in
     mode = "0755";
   };
   virtualisation.podman.enable = podman;
+  # Weaker than mkDefault, so a guest module's own default wins instead of
+  # conflicting.
+  documentation.enable = lib.mkOverride 1400 documentation;
+  # man-db follows documentation.man.enable, not documentation.enable: without
+  # this, man would stay installed with no pages to show.
+  documentation.man.enable = lib.mkOverride 1400 config.documentation.enable;
   nix.settings.experimental-features = [
     "nix-command"
     "flakes"

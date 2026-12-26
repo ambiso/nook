@@ -395,6 +395,11 @@ let
               # still records the generation link HM reads (currentGeneration).
               home.activationGenerateGcRoot = lib.mkDefault false;
               systemd.user.startServices = lib.mkDefault true;
+              # Without guest documentation, profiles link no man pages. Leave
+              # out Home Manager's man and its own page too; weaker than
+              # mkDefault, as in container.nix.
+              programs.man.enable = lib.mkIf (!config.documentation.enable) (lib.mkOverride 1400 false);
+              manual.manpages.enable = lib.mkIf (!config.documentation.enable) (lib.mkOverride 1400 false);
             };
           };
           systemd.services."home-manager-${guestUtils.escapeSystemdPath username}" =
@@ -732,6 +737,7 @@ let
               remountProcfs
               nixBuildLogs
               dnsSearch
+              documentation
               ;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
@@ -1194,6 +1200,20 @@ let
           type = types.bool;
           default = false;
           description = "Broker untrusted-client access to the host Nix daemon.";
+        };
+        documentation = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Install the guest system's documentation: man pages with `man`,
+            info manuals with `info`, and packages' `/share/doc`. Off by
+            default, which keeps application sandboxes smaller and their
+            builds shorter; turn it on where you work in a shell. While the
+            guest's documentation is off, Home Manager in the guest leaves
+            out its `man` and its own man page too, unless
+            `homeManagerModules` turn them on. The NixOS manual also needs
+            `documentation.nixos.enable = true` in `nixosModules`.
+          '';
         };
         nixBuildLogs = lib.mkOption {
           type = types.bool;
