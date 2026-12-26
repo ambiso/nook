@@ -309,6 +309,40 @@ struct VisibleRow<'a> {
     highlights: Vec<Range<usize>>,
 }
 
+fn page_target(rows: &[VisibleRow<'_>], selected: usize, down: bool) -> usize {
+    jump_target(rows, selected, down, |row| row.branch == Branch::Profile)
+}
+
+fn running_target(
+    rows: &[VisibleRow<'_>],
+    entries: &[Choice],
+    selected: usize,
+    down: bool,
+) -> usize {
+    jump_target(rows, selected, down, |row| {
+        let state = entries[row.entry].state;
+        state.running && !state.stopping
+    })
+}
+
+fn jump_target(
+    rows: &[VisibleRow<'_>],
+    selected: usize,
+    down: bool,
+    eligible: impl Fn(&VisibleRow<'_>) -> bool,
+) -> usize {
+    let target = |&i: &usize| rows[i].matches && eligible(&rows[i]);
+    if down {
+        (selected + 1..rows.len()).chain(0..selected).find(target)
+    } else {
+        (0..selected)
+            .rev()
+            .chain((selected + 1..rows.len()).rev())
+            .find(target)
+    }
+    .unwrap_or(selected)
+}
+
 fn visible_rows<'a>(
     entries: &'a [Choice],
     profiles: &'a [Profile],
@@ -761,6 +795,11 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                     }
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Char('/') => search_draft = Some(query.clone()),
+                    KeyCode::Up | KeyCode::Down if key.modifiers == KeyModifiers::CONTROL => {
+                        let down = key.code == KeyCode::Down;
+                        selection
+                            .select(selected.map(|i| running_target(&visible, &entries, i, down)));
+                    }
                     KeyCode::Down | KeyCode::Char('j') => {
                         if let Some(cursor) = cursor {
                             selection.select(Some(selectable[(cursor + 1) % selectable.len()]));
@@ -771,6 +810,10 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                             let previous = (cursor + selectable.len() - 1) % selectable.len();
                             selection.select(Some(selectable[previous]));
                         }
+                    }
+                    KeyCode::PageUp | KeyCode::PageDown => {
+                        let down = key.code == KeyCode::PageDown;
+                        selection.select(selected.map(|i| page_target(&visible, i, down)));
                     }
                     KeyCode::Enter => {
                         if let Some(choice) = selected_choice {
@@ -872,8 +915,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
 mod tests {
     use super::*;
 
-    #[test]
-    fn child_search_keeps_a_nonselectable_parent_for_context() {
+    fn profile_rows_fixture() -> ([Profile; 2], [Choice; 3]) {
         let profile = |name: &str| Profile {
             dir: Default::default(),
             values: [("name".into(), name.into())].into(),
@@ -905,6 +947,50 @@ mod tests {
             },
         ];
 
+        (profiles, entries)
+    }
+
+    #[test]
+    fn running_jumps_include_children_and_skip_stopping_and_context_rows() {
+        let (profiles, mut entries) = profile_rows_fixture();
+        entries[1].state.running = true;
+        entries[2].state.running = true;
+        entries[2].state.stopping = true;
+        let rows = visible_rows(&entries, &profiles, "");
+        for (selected, up, down) in [(0, 1, 1), (1, 0, 0), (2, 1, 0)] {
+            assert_eq!(running_target(&rows, &entries, selected, false), up);
+            assert_eq!(running_target(&rows, &entries, selected, true), down);
+        }
+        let filtered = visible_rows(&entries, &profiles, "project");
+        assert_eq!(running_target(&filtered, &entries, 1, false), 1);
+        entries[0].state.running = false;
+        entries[1].state.running = false;
+        let rows = visible_rows(&entries, &profiles, "");
+        assert_eq!(running_target(&rows, &entries, 1, true), 1);
+    }
+
+    #[test]
+    fn paging_skips_children_and_wraps_between_main_instances() {
+        let (profiles, entries) = profile_rows_fixture();
+        let mut entries = entries.to_vec();
+        entries.push(Choice {
+            profile: 1,
+            instance: "n-game".into(),
+            state: InstanceState::default(),
+        });
+        let rows = visible_rows(&entries, &profiles, "");
+        for (selected, up, down) in [(0, 2, 2), (1, 0, 2), (2, 0, 0), (3, 2, 0)] {
+            assert_eq!(page_target(&rows, selected, false), up);
+            assert_eq!(page_target(&rows, selected, true), down);
+        }
+        let filtered = visible_rows(&entries, &profiles, "project");
+        assert_eq!(page_target(&filtered, 1, false), 1);
+        assert_eq!(page_target(&filtered, 1, true), 1);
+    }
+
+    #[test]
+    fn child_search_keeps_a_nonselectable_parent_for_context() {
+        let (profiles, entries) = profile_rows_fixture();
         let steam = visible_rows(&entries, &profiles, "STEAM");
         assert_eq!(steam[0].entry, 2);
         assert_eq!(steam[0].highlights, vec![0..5]);
