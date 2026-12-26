@@ -17,6 +17,8 @@ allow = [
 # dependencies as independent works. Keep this exception limited to the JSON
 # formatter rather than accepting every future EPL-2.0 dependency implicitly.
 exceptions = [
+    # Build-time target detection for gtk4-rs in the standalone chooser.
+    { crate = "target-lexicon@0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
     { crate = "colored_json", allow = ["EPL-2.0"] },
     # Only in fuzz/, which `cargo deny --workspace` checks: libFuzzer,
     # bundled for coverage-guided testing, is NCSA. The fuzz binaries are

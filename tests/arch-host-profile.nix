@@ -21,7 +21,7 @@ let
             gpu = false;
             audio = false;
             inheritAppearance = false;
-            portals = false;
+            portals.enable = false;
             network = false;
             hostSessionBus = false;
           };

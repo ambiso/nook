@@ -115,7 +115,7 @@ in
       packages = with pkgs; [ git ripgrep rustup qemu perf ];
       nix = true;
       podman = true;
-      portals = true;
+      portals.enable = true;
       startX = true;
       extraSystemCalls = [ "perf_event_open" ]; # Let perf profile guest processes.
       devices = [
@@ -131,7 +131,7 @@ in
       packages = [ pkgs.zotero ];
       guiEntryPoint = "/bin/zotero";
       desktopFile = "zotero.desktop";
-      portals = true;
+      portals.enable = true;
       audio = false;
       environment.MOZ_ENABLE_WAYLAND = "1";
       # Let a host browser's Zotero Connector reach this instance.
@@ -151,7 +151,7 @@ in
       # Add host launchers for the game shortcuts Steam creates.
       exportDesktopEntries = true;
       startX = true;
-      portals = true;
+      portals.enable = true;
       deviceRules = controllers;
     };
     sandboxes.heroic = {
@@ -159,14 +159,14 @@ in
       guiEntryPoint = "/bin/heroic";
       desktopFile = "com.heroicgameslauncher.hgl.desktop";
       startX = true;
-      portals = true;
+      portals.enable = true;
       deviceRules = controllers;
     };
     sandboxes.signal = {
       packages = [ pkgs.signal-desktop ];
       guiEntryPoint = "/bin/signal-desktop";
       desktopFile = "signal.desktop";
-      portals = true;
+      portals.enable = true;
       hostSessionBus = true;
       sessionBusPolicies."org.freedesktop.secrets" = "talk";
     };
@@ -370,7 +370,7 @@ profile icon directories. Use NixOS's list-valued
 `environment.sessionVariables.XCURSOR_PATH` option, as above, to add search
 directories while retaining those defaults. Guest Qt and cursor settings also
 reach apps launched as transient systemd services.
-Portal environment flags control application behavior; the profile's `portals`
+Portal environment flags control application behavior; the profile's `portals.enable`
 option controls whether Nook grants portal access.
 
 Nook uses the guest NixOS and Home Manager evaluations as the source of its
@@ -497,7 +497,7 @@ If Home Manager is not installed yet, follow its
               network = false;
               inheritAppearance = false;
               hostSessionBus = false;
-              portals = false;
+              portals.enable = false;
             };
           };
         }
@@ -934,10 +934,90 @@ Set `programs.nook.defaults.devices = [ "/dev/kvm" ];` to allow it in every prof
 Use `qemu-system-x86_64 -accel kvm …` inside dev. VM disk images stored in its
 home remain private to that instance.
 
-Interactive desktop portals are **off by default**. Enabling `portals` permits
-host consent dialogs and access to selected host files through the document
-portal. Host appearance settings are inherited separately by default; disable
-`inheritAppearance` to turn off that separate connection when `portals` is also
+Interactive desktop portals are **off by default**. Set `portals.enable = true;`
+to allow host consent dialogs and access to selected host files through the
+document portal. The old boolean `portals` option still works with a warning.
+To migrate, change `portals` to `portals.enable` and keep the same value.
+
+`portals.fileChooser` defaults to `"host"`. To open and save files from
+the guest home, configure a picker inside the sandbox. For example, this
+uses the GTK picker:
+
+```nix
+portals = {
+  enable = true;
+  fileChooser = "guest";
+};
+nixosModules = [
+  ({ pkgs, ... }: {
+    xdg.portal = {
+      enable = true;
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      config.common."org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
+    };
+  })
+];
+```
+
+Nook tries the listed pickers in order. To prefer another one, such as
+Luciole, add its package to `extraPortals` and put its name before `"gtk"`.
+
+Set `portals.fileChooser = "ask";` to choose Guest, Host or Cancel for
+each request. Enter confirms the focused button and Escape cancels.
+Focus starts on Guest and follows your last explicit choice until the
+instance stops. Only this mode installs the GTK dialog helper.
+
+`portals.openUri` decides where links open and also defaults to `"host"`.
+Use `"guest"` for the sandbox's own default application, or `"ask"` to
+choose Guest, Host or Cancel for each link. For example, this opens links
+in the sandbox's Firefox:
+
+```nix
+portals = {
+  enable = true;
+  openUri = "guest";
+};
+packages = [ pkgs.firefox ];
+nixosModules = [
+  {
+    xdg.mime.defaultApplications = {
+      "x-scheme-handler/http" = "firefox.desktop";
+      "x-scheme-handler/https" = "firefox.desktop";
+    };
+  }
+];
+```
+
+Nook looks up the default application for every link, so changes inside
+the sandbox apply at once. To see it, run
+`gio mime x-scheme-handler/https` in the sandbox. If there is none or it
+can't be started, the link opens on the host. Applications that D-Bus starts
+have a minute for that. A link that an application sends back to the portal
+over and over ends up on the host too.
+
+Ask shows the link and the application. Focus starts on Guest and follows
+your last explicit choice for that application until the instance stops. So
+web links that open in Firefox share one choice, and mail links that open in
+Thunderbird have their own.
+
+This covers links that programs send to the desktop portal, as `xdg-open`
+does and with it Chromium and Electron. Some programs start an application
+themselves: those using GLib for it, such as Firefox and GTK 3 applications,
+open the sandbox's default application in every mode if there is one, and many
+terminal programs run `$BROWSER` if it is set. Files and folders that
+programs pass to the portal's OpenURI interface still open on the host.
+
+Guest and Ask, for files or links, use the guest session bus for
+applications. If `hostSessionBus = true;`, the filtered host bus remains
+available at `unix:path=/run/host/session-bus` for explicit connections.
+Applications looking for the host keyring on their default bus may need host
+mode. If no guest picker starts, Nook opens the host picker. It logs such
+failures, and those of links, in the guest at
+`$XDG_STATE_HOME/nook/portals.log` (normally
+`~/.local/state/nook/portals.log`). Cancel stops the request.
+
+Host appearance settings are inherited separately by default. Disable
+`inheritAppearance` to turn off that connection when interactive portals are
 disabled. The direct host session bus is enabled by default. Keeping the guest
 UID equal to the host UID avoids an
 [`xdg-dbus-proxy` authentication mismatch](https://github.com/flatpak/xdg-dbus-proxy/issues/75)

@@ -118,10 +118,10 @@ in
     );
     security.polkit.enable = lib.mkIf (profiles != [ ]) true;
     xdg.portal.enable = lib.mkIf (lib.any (
-      p: p.profile.portals || p.profile.inheritAppearance
+      p: p.profile.portals.enable || p.profile.inheritAppearance
     ) profiles) true;
     xdg.portal.extraPortals =
-      lib.mkIf (lib.any (p: p.profile.portals || p.profile.inheritAppearance) profiles)
+      lib.mkIf (lib.any (p: p.profile.portals.enable || p.profile.inheritAppearance) profiles)
         [
           pkgs.xdg-desktop-portal-gtk
         ];

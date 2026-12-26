@@ -56,7 +56,7 @@ pkgs.testers.runNixOSTest {
           audio = false;
           network = false;
           hostSessionBus = false;
-          portals = false;
+          portals.enable = false;
           inheritAppearance = true;
         };
       };

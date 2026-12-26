@@ -33,6 +33,50 @@ let
     }).config;
   evaluate = evaluateWith pkgs;
   automatic = evaluate { };
+  portalHome =
+    portals:
+    (evaluate {
+      home-manager.users.alice = {
+        _file = "/sandbox.nix";
+        programs.nook.sandboxes.dev = { inherit portals; };
+      };
+    }).home-manager.users.alice;
+  portalWarning =
+    file: value: names:
+    "programs.nook: `portals = ${value};` in ${file} is deprecated; write `portals.enable = ${value};` instead. Affected sandboxes: ${names}.";
+  # A store path, as in a module imported from a flake input.
+  sharedModule = "${pkgs.emptyFile}/shared.nix";
+  sharedFile = "${sharedModule}, via option home-manager.users.alice.programs.nook.defaults";
+  # The warnings with `portals = true;` in `defaults`, in sharedModule.
+  sharedPortalWarnings =
+    nook:
+    (evaluate {
+      home-manager.users.alice.imports = [
+        {
+          _file = sharedModule;
+          programs.nook.defaults.portals = true;
+        }
+        {
+          _file = "/sandbox.nix";
+          programs = { inherit nook; };
+        }
+      ];
+    }).home-manager.users.alice.warnings;
+  portalMigration =
+    enable:
+    let
+      legacy = portalHome enable;
+      current = portalHome { inherit enable; };
+      value = lib.boolToString enable;
+      profile = home: home.programs.nook.sandboxes.dev._profile.drvPath;
+    in
+    legacy.warnings == [
+      (portalWarning "/sandbox.nix" value "dev")
+    ]
+    && current.warnings == [ ]
+    && current.programs.nook.sandboxes.dev.portals.enable == enable
+    && profile legacy == profile current
+    && (profile current == profile automatic.home-manager.users.alice) == (!enable);
   emptyProfiles = evaluate {
     home-manager.users.alice.programs.nook.sandboxes = lib.mkForce { };
   };
@@ -109,6 +153,21 @@ let
       // extra;
     }).home-manager.users.alice.programs.nook.sandboxes.dev._container;
   portalTheme = appearanceGuest { };
+  portalEnvironment =
+    portals:
+    (appearanceGuest {
+      portals = {
+        enable = true;
+      }
+      // portals;
+    }).systemd.user.services.sandbox-portals.environment;
+  chooserEnvironment = fileChooser: portalEnvironment { inherit fileChooser; };
+  portalDialog = "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
+  # Whether sandbox commands get the bus the portal bridge serves.
+  usesGuestBus =
+    portals:
+    lib.hasInfix ''export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"'' (portalHome portals)
+    .programs.nook.sandboxes.dev._entry.text;
   qtTheme = appearanceGuest {
     nixosModules = [
       {
@@ -135,7 +194,7 @@ let
     XCURSOR_SIZE = "32";
   };
   configuredPreferences = appearanceGuest {
-    portals = true;
+    portals.enable = true;
     nixosModules = [
       {
         environment.variables = preferenceOverrides // {
@@ -149,7 +208,7 @@ let
     ];
   };
   profilePreferences = appearanceGuest {
-    portals = true;
+    portals.enable = true;
     environment = preferenceOverrides // {
       XCURSOR_PATH = "/preferred/icons:/more/icons";
     };
@@ -164,6 +223,78 @@ let
   service = "sandbox-ualice-dev@";
   guest = automatic.home-manager.users.alice.programs.nook;
 in
+assert !guest.sandboxes.dev.portals.enable;
+assert guest.sandboxes.dev._warnings == [ ];
+assert portalMigration true;
+assert portalMigration false;
+assert !(chooserEnvironment "host" ? NOOK_ASK_CHOOSER);
+assert !(chooserEnvironment "guest" ? NOOK_ASK_CHOOSER);
+assert (chooserEnvironment "ask").NOOK_ASK_CHOOSER == portalDialog;
+assert (chooserEnvironment "ask").NOOK_SANDBOX == "dev";
+# Links and files have separate modes. Host mode adds nothing for either.
+assert portalEnvironment { openUri = "host"; } == portalEnvironment { };
+assert lib.filter (lib.hasPrefix "NOOK_") (lib.attrNames (portalEnvironment { })) == [ ];
+assert
+  lib.filter (lib.hasPrefix "NOOK_") (
+    lib.attrNames (portalEnvironment {
+      openUri = "guest";
+    })
+  ) == [ "NOOK_LINK_OPENER" ];
+assert
+  removeAttrs (portalEnvironment { openUri = "ask"; }) [ "NOOK_LINK_OPENER" ] == portalEnvironment { }
+  // {
+    NOOK_ASK_LINK = portalDialog;
+    NOOK_SANDBOX = "dev";
+  };
+assert !(chooserEnvironment "ask" ? NOOK_LINK_OPENER);
+# Either one needs applications on the guest's bus.
+assert
+  map usesGuestBus [
+    { }
+    { enable = true; }
+    {
+      enable = false;
+      openUri = "ask";
+    }
+    {
+      enable = true;
+      openUri = "guest";
+    }
+    {
+      enable = true;
+      openUri = "ask";
+    }
+    {
+      enable = true;
+      fileChooser = "guest";
+    }
+  ] == [
+    false
+    false
+    false
+    true
+    true
+    true
+  ];
+# A definition is reported once, with its own file, however many sandboxes
+# inherit it.
+assert sharedPortalWarnings { } == [ (portalWarning sharedFile "true" "dev") ];
+assert
+  sharedPortalWarnings { sandboxes.other = { }; }
+  == [ (portalWarning sharedFile "true" "dev, other") ];
+assert
+  sharedPortalWarnings {
+    sandboxes.dev.portals = true;
+    sandboxes.other = { };
+  } == [
+    (portalWarning sharedFile "true" "dev, other")
+    (portalWarning "/sandbox.nix" "true" "dev")
+  ];
+assert
+  sharedPortalWarnings {
+    enable = lib.mkForce false;
+    sandboxes.dev.portals = true;
+  } == [ ];
 # This check forces the guest derivation as well as host unit evaluation: an
 # accidental dependency on nullable NixOS IDs must fail without booting a VM.
 assert lib.any (
@@ -193,6 +324,12 @@ assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory
 assert
   completionOn.home-manager.users.alice.programs.nook.sandboxes.dev._container.systemd.user.sockets
     ? sandbox-directory-completion;
+# The portal frontends are masked for the bridge only. Without portals, the
+# guest gets no units for them.
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-desktop-portal);
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-document-portal);
+assert !configuredPreferences.systemd.user.services.xdg-desktop-portal.enable;
+assert !configuredPreferences.systemd.user.services.xdg-document-portal.enable;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);

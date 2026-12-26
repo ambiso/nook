@@ -15,6 +15,10 @@
   startX,
   podman,
   portals,
+  fileChooser,
+  openUri,
+  linkOpener,
+  sandboxName,
   inheritAppearance,
   remountProcfs,
   nixBuildLogs,
@@ -58,6 +62,7 @@ let
       "/run/current-system/sw/share"
     ];
   };
+  portalDialog = "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
   # Without a brokered host daemon, the container default (NIX_REMOTE=daemon
   # from NixOS container-config) points at a socket that does not exist. Use
   # Nix's dummy store instead: pure evaluation and Home Manager's activation
@@ -405,6 +410,10 @@ in
       done
     '';
   };
+  # Guest backend packages can bring in a second frontend. Only the bridge
+  # should own Desktop and Documents on the user bus.
+  systemd.user.services.xdg-desktop-portal = lib.mkIf portals { enable = false; };
+  systemd.user.services.xdg-document-portal = lib.mkIf portals { enable = false; };
   systemd.user.services.sandbox-portals = lib.mkIf portals {
     description = "Host desktop portals on the sandbox session bus";
     wantedBy = [ "default.target" ];
@@ -412,6 +421,11 @@ in
     environment = {
       DBUS_SESSION_BUS_ADDRESS = "unix:path=%t/bus";
       RUST_BACKTRACE = "1";
+      NOOK_GUEST_CHOOSER = lib.mkIf (fileChooser != "host") "1";
+      NOOK_LINK_OPENER = lib.mkIf (openUri != "host") "${linkOpener}";
+      NOOK_SANDBOX = lib.mkIf (fileChooser == "ask" || openUri == "ask") sandboxName;
+      NOOK_ASK_CHOOSER = lib.mkIf (fileChooser == "ask") portalDialog;
+      NOOK_ASK_LINK = lib.mkIf (openUri == "ask") portalDialog;
     };
     serviceConfig = {
       ExecStart = "${launcher}/bin/nk --portal-bridge unix:path=/run/host/portal-bus";

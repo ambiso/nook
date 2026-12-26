@@ -18,6 +18,143 @@ let
     Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Notification;
     PORTAL
   '';
+  guestPortal = pkgs.writeTextDir "share/xdg-desktop-portal/portals/guesttest.portal" ''
+    [portal]
+    DBusName=org.freedesktop.impl.portal.desktop.guesttest
+    Interfaces=org.freedesktop.impl.portal.FileChooser;
+  '';
+  guestChooser = fileChooser: hostSessionBus: {
+    inherit hostSessionBus;
+    audio = false;
+    network = false;
+    packages = [ portalPython ];
+    portals = {
+      enable = true;
+      inherit fileChooser;
+    };
+    nixosModules = [
+      {
+        xdg.portal = {
+          enable = true;
+          extraPortals = [ guestPortal ];
+          config.common.default = [ "guesttest" ];
+        };
+        systemd.user.services.guest-test-portal = {
+          wantedBy = [ "default.target" ];
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.impl.portal.desktop.guesttest";
+            ExecStart = "${portalPython}/bin/python3 ${./sandbox-guest-backend.py}";
+          };
+        };
+      }
+      (
+        { lib, ... }:
+        lib.mkIf (fileChooser == "ask") {
+          systemd.user.services.sandbox-portals.environment.NOOK_ASK_CHOOSER = lib.mkForce (
+            toString (
+              pkgs.writeShellScript "answer-guest" ''
+                echo "$@" >> "$HOME/prompts"
+                echo guest
+              ''
+            )
+          );
+        }
+      )
+    ];
+  };
+  # The guest's own handlers: one that works, one that hands links straight
+  # back to xdg-open, and one that can't start.
+  guestLinkHandler =
+    name: scheme: exec: terminal:
+    pkgs.makeDesktopItem {
+      inherit terminal;
+      name = "guest-${name}";
+      desktopName = "Guest ${name}";
+      noDisplay = true;
+      exec = "${exec} %u";
+      mimeTypes = [ "x-scheme-handler/${scheme}" ];
+    };
+  # A relative Exec only starts with the PATH of sandbox commands.
+  guestBrowser = pkgs.writeShellScriptBin "guest-browser" ''
+    # Nothing of the bridge's own environment may reach it.
+    ! env | grep -E '^(NOOK_(LINK|ASK|SANDBOX|GUEST)|RUST_BACKTRACE)' || exit 1
+    printf '%s|%s|%s\n' "$1" "$DBUS_SESSION_BUS_ADDRESS" "''${XDG_ACTIVATION_TOKEN-unset}" >> "$HOME/links"
+    # Stay, as a browser does, to show that the bridge doesn't stop it.
+    exec sleep infinity
+  '';
+  guestLoop = pkgs.writeShellScript "guest-loop" ''
+    echo "$1" >> "$HOME/loops"
+    exec xdg-open "$1"
+  '';
+  dbusLinkApp = "${portalPython}/bin/python3 ${./sandbox-dbus-link-app.py}";
+  # GLib only calls the entry's name on the bus and never runs its command.
+  guestDbusHandler =
+    name: scheme:
+    pkgs.makeDesktopItem {
+      name = "org.example.${name}";
+      desktopName = name;
+      noDisplay = true;
+      exec = "false";
+      dbusActivatable = true;
+      mimeTypes = [ "x-scheme-handler/${scheme}" ];
+    };
+  guestDbusService =
+    name: exec:
+    pkgs.writeTextDir "share/dbus-1/services/org.example.${name}.service" ''
+      [D-BUS Service]
+      Name=org.example.${name}
+      Exec=${exec}
+    '';
+  linkHandlers = [
+    guestBrowser
+    (guestLinkHandler "browser" "https" "guest-browser" false)
+    (guestLinkHandler "mail" "mailto" "guest-browser" false)
+    # Only the configured default may open links.
+    (guestLinkHandler "another" "https" "false" false)
+    (guestLinkHandler "loop" "loop" "${guestLoop}" false)
+    # There is no terminal to start it in.
+    (guestLinkHandler "broken" "broken" "guest-browser" true)
+    (guestDbusHandler "Slow" "slow")
+    (guestDbusService "Slow" "${dbusLinkApp} org.example.Slow")
+    (guestDbusHandler "Failing" "failing")
+    (guestDbusService "Failing" "${pkgs.coreutils}/bin/false")
+    # Without a service file it has to run already.
+    (guestDbusHandler "Running" "running")
+    (pkgs.writeShellScriptBin "guest-running" "exec ${dbusLinkApp} org.example.Running")
+  ];
+  linkGuest = openUri: hostSessionBus: dbus: {
+    inherit hostSessionBus;
+    audio = false;
+    network = false;
+    packages = [ portalPython ] ++ linkHandlers;
+    portals = {
+      enable = true;
+      inherit openUri;
+    };
+    nixosModules = [
+      {
+        xdg.mime.defaultApplications."x-scheme-handler/https" = "guest-browser.desktop";
+        # GVfs rewrites links that pass through a GFile.
+        environment.sessionVariables.GIO_EXTRA_MODULES = [ "${pkgs.gvfs}/lib/gio/modules" ];
+        services.dbus.packages = [ pkgs.gvfs ];
+        services.dbus.implementation = dbus;
+      }
+      (
+        { lib, ... }:
+        lib.mkIf (openUri == "ask") {
+          systemd.user.services.sandbox-portals.environment.NOOK_ASK_LINK = lib.mkForce (
+            toString (
+              pkgs.writeShellScript "answer-link" ''
+                (IFS='|'; echo "$*") >> "$HOME/prompts"
+                cat "$HOME/answer"
+              ''
+            )
+          );
+        }
+      )
+    ];
+  };
   urlHandler = pkgs.makeDesktopItem {
     name = "sandbox-url-test";
     desktopName = "Sandbox URL test";
@@ -28,6 +165,12 @@ let
     mimeTypes = [
       "x-scheme-handler/https"
       "x-scheme-handler/http"
+      "x-scheme-handler/hostonly"
+      "x-scheme-handler/loop"
+      "x-scheme-handler/broken"
+      "x-scheme-handler/slow"
+      "x-scheme-handler/failing"
+      "x-scheme-handler/running"
     ];
   };
   qtPortalCheck =
@@ -180,6 +323,8 @@ pkgs.testers.runNixOSTest {
       updated.configuration.home-manager.users.alice.programs.nook.sandboxes = {
         check = {
           environment.NOOK_TEST_REVISION = pkgs.lib.mkForce "updated";
+          portals.fileChooser = "guest";
+          portals.openUri = "guest";
           homeManagerModules = [
             {
               home.file.reload-version.text = "updated\n";
@@ -383,7 +528,7 @@ pkgs.testers.runNixOSTest {
         ];
         devicePatterns = [ "/dev/sandbox-hotplug*" ];
         hostSessionBus = false;
-        portals = true;
+        portals.enable = true;
         # Extra application permissions must not replace portal access.
         sessionBusPolicies."org.freedesktop.secrets" = "talk";
         dnsSearch = [ "sandbox.test" ];
@@ -422,6 +567,8 @@ pkgs.testers.runNixOSTest {
           bashInteractive
           wayland-utils
           portalPython
+          guestBrowser
+          (guestLinkHandler "browser" "https" "guest-browser" false)
           fontconfig
           xdpyinfo
           postgresql
@@ -536,8 +683,15 @@ pkgs.testers.runNixOSTest {
           }
         ];
       };
+      programs.nook.sandboxes.links = linkGuest "guest" false "broker";
+      programs.nook.sandboxes.linksbus = linkGuest "guest" true "dbus";
+      programs.nook.sandboxes.asklinks = linkGuest "ask" false "broker";
+      programs.nook.sandboxes.guest = guestChooser "guest" false;
+      programs.nook.sandboxes.guestbus = guestChooser "guest" true;
+      programs.nook.sandboxes.ask = guestChooser "ask" false;
+      programs.nook.sandboxes.askbus = guestChooser "ask" true;
       programs.nook.sandboxes.direct = {
-        portals = true;
+        portals.enable = true;
         hostSessionBus = true;
         gpu = false;
         audio = false;
@@ -645,6 +799,7 @@ pkgs.testers.runNixOSTest {
       COREUTILS = "${pkgs.coreutils}"
       MOUNT = "${pkgs.util-linux}/bin/mount"
       PORTAL_CLIENT = "${./sandbox-portal-client.py}"
+      GUEST_CLIENT = "${./sandbox-guest-client.py}"
       APPEARANCE_CLIENT = "${./sandbox-appearance-client.py}"
       DESKTOP_PYTHON = "${portalPython}/bin/python3"
       BENCHMARK_SCRIPT = "${./benchmark-sandbox.py}"

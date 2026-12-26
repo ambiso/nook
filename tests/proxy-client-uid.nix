@@ -51,7 +51,7 @@ pkgs.testers.runNixOSTest {
           gpu = false;
           audio = false;
           network = false;
-          portals = false;
+          portals.enable = false;
           inheritAppearance = false;
           hostSessionBus = true;
           sessionBusPolicies."org.freedesktop.portal.Documents" = "talk";
