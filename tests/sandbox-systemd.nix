@@ -83,13 +83,14 @@ let
   };
   # A long-running GUI application. Desktop launchers return once it has
   # started, and it must outlive the entry command that launched it. It
-  # records the session bus it was given and, once it has reached the
+  # records the session bus and directory it was given and, once it has reached the
   # compositor, its PID.
   longRunningGui =
     name:
     pkgs.writeShellScript name ''
       set -eu
       printf '%s\n' "''${DBUS_SESSION_BUS_ADDRESS-}" > "$XDG_RUNTIME_DIR/${name}.bus"
+      ${pkgs.coreutils}/bin/readlink /proc/self/cwd > "$XDG_RUNTIME_DIR/${name}.cwd"
       ${pkgs.wayland-utils}/bin/wayland-info > /dev/null
       echo $$ > "$XDG_RUNTIME_DIR/${name}.pid"
       exec ${pkgs.coreutils}/bin/sleep 300
@@ -138,6 +139,11 @@ let
     Exec=false
     DBusActivatable=1
     DESKTOP
+    # No Exec line: it can only be activated.
+    sed 's/DbusGui/DbusOnly/' "$out/share/dbus-1/services/org.example.DbusGui.service" \
+      > "$out/share/dbus-1/services/org.example.DbusOnly.service"
+    sed '/^Exec=/d' "$out/share/applications/org.example.DbusGui.desktop" \
+      > "$out/share/applications/org.example.DbusOnly.desktop"
   '';
   # Installed into the guest's packages; its desktop entry is created at
   # runtime inside the guest, as a game launcher would.
@@ -155,6 +161,8 @@ let
     Name=Plain GUI Check
     Exec=plain-gui %U
     DESKTOP
+    sed '$aPath=/var' "$out/share/applications/org.example.PlainGui.desktop" \
+      > "$out/share/applications/org.example.PathGui.desktop"
   '';
   image = pkgs.runCommand "sandbox-podman-test.tar" { nativeBuildInputs = [ pkgs.gnutar ]; } ''
     mkdir -p root/bin

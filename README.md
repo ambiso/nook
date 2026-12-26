@@ -665,6 +665,11 @@ carried into the guest. A host directory whose name is not valid UTF-8 or
 contains control characters cannot be passed to the guest; `nk` warns and uses
 the entry directory or the home instead.
 
+GUI launchers use the main instance and its entry directory. A desktop entry's
+own directory (`Path=`) wins. An application that is already running decides
+itself where a new window starts. An entry without an `Exec` line can only be
+activated over D-Bus, which starts it in the home with a warning.
+
 `nk launch` and `nk shell` take `--cwd DIR` to start one entry in DIR, with the
 same syntax, even when run from inside the backing home; `--cwd '~'` therefore
 always starts in the home. An invalid `--cwd` is an error. `--no-cwd` ignores

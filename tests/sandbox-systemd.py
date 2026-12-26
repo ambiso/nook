@@ -1005,18 +1005,33 @@ for desktop_id, query in [
     host_bus = "unix:path=/run/host/session-bus"
     # GLib reads "DBusActivatable=1" as true, so dbus-gui is activated too.
     # A file argument that looks like an option must not become one.
-    for profile, application, bus in [
-        ("check", "check-gui", guest_bus),
-        ("plain-gui", "plain-gui -looks-like-an-option", host_bus),
-        ("dbus-gui", "dbus-gui", guest_bus),
+    #
+    # Each starts in the entry directory. D-Bus activation cannot carry one, so
+    # there an activatable entry runs its Exec line, still on the guest's bus.
+    # An entry's own Path wins, and one without an Exec line is activated in
+    # the home, with a warning.
+    path_gui = "nk launch-desktop plain-gui org.example.PathGui.desktop"
+    dbus_only = "nk launch-desktop dbus-gui org.example.DbusOnly.desktop"
+    dbus_warning = "org.example.DbusOnly.desktop only starts over D-Bus; starting in the home"
+    home = "/home/alice"
+    for profile, application, command, bus, saved, directory, warning in [
+        ("check", "check-gui", "check-gui", guest_bus, None, home, None),
+        ("check", "check-gui", "check-gui", guest_bus, "/etc", "/etc", None),
+        ("plain-gui", "plain-gui", "plain-gui -looks-like-an-option", host_bus, None, home, None),
+        ("plain-gui", "plain-gui", "plain-gui", host_bus, "/etc", "/etc", None),
+        ("plain-gui", "plain-gui", path_gui, host_bus, "/etc", "/var", None),
+        ("dbus-gui", "dbus-gui", "dbus-gui", guest_bus, None, home, None),
+        ("dbus-gui", "dbus-gui", dbus_only, guest_bus, "/etc", home, dbus_warning),
     ]:
+        cli(f"cwd {profile} " + (saved or "--unset"))
         # A desktop session always provides its display; the first launch
         # starts the instance with it. The application inherits the launcher's
         # output, so do not wait for it to close.
         machine.succeed(
-            as_owner(f"WAYLAND_DISPLAY=wayland-test {application} > /dev/null 2>&1")
+            as_owner(f"WAYLAND_DISPLAY=wayland-test {command} > /tmp/{application}.log 2>&1")
         )
-        application = application.split()[0]
+        output = machine.succeed(f"cat /tmp/{application}.log")
+        assert (warning or "") in output, (command, output)
         cli(
             f"launch {profile} -- bash -euc "
             + shlex.quote(
@@ -1029,11 +1044,13 @@ for desktop_id, query in [
                 sleep 2
                 kill -0 "$(cat "$pid_file")"
                 test "$(cat "$XDG_RUNTIME_DIR/{application}.bus")" = {shlex.quote(bus)}
+                test "$(cat "$XDG_RUNTIME_DIR/{application}.cwd")" = {directory}
                 kill "$(cat "$pid_file")"
                 rm "$pid_file"
                 """
             )
         )
+    cli("cwd check --unset")
     cli("stop plain-gui")
     cli("stop dbus-gui")
 

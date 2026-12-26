@@ -625,13 +625,17 @@ let
         fi
         exec ${applicationScope} ${desktopLaunch}/bin/nook-desktop-launch "$entry" "$@"
       '';
-      # Launch a desktop entry file the way `gio launch` does, with three
-      # differences. The entry is loaded once, and its own DBusActivatable
-      # value (GLib's parse and boolean) selects the guest's bus before any
-      # bus is used, so Nook and GLib cannot disagree about it. The session
+      # Launch a desktop entry file the way `gio launch` does, with four
+      # differences. The entry's DBusActivatable value, as GLib loaded it for
+      # the launch, selects the guest's bus before any bus is used, so Nook
+      # and GLib cannot disagree about it. The session
       # bus is flushed before exiting: GLib queues D-Bus activation and its
       # flush asynchronously, and `gio launch` can exit before either is
-      # sent. And arguments are only ever files or URIs, never options.
+      # sent. Arguments are only ever files or URIs, never options. And away
+      # from the home, an activatable entry runs its Exec line instead: D-Bus
+      # activation carries no directory, and the bus starts everything in the
+      # home. It keeps the guest's bus, where a running instance of the
+      # application would own its name.
       desktopLaunch =
         pkgs.runCommandCC "nook-desktop-launch"
           {
@@ -644,6 +648,27 @@ let
               $(pkg-config --cflags --libs gio-unix-2.0) <<'EOF'
             #include <gio/gdesktopappinfo.h>
             #include <gio/gio.h>
+            #include <sys/stat.h>
+
+            static gboolean in_home(void) {
+              struct stat here, home;
+              return stat(".", &here) == 0 && stat(g_get_home_dir(), &home) == 0 &&
+                     here.st_dev == home.st_dev && here.st_ino == home.st_ino;
+            }
+
+            /* The same entry without D-Bus activation, or NULL without an Exec. */
+            static GDesktopAppInfo *load_exec(const char *path) {
+              GDesktopAppInfo *info = NULL;
+              GKeyFile *entry = g_key_file_new();
+              if (g_key_file_load_from_file(entry, path, G_KEY_FILE_NONE, NULL) &&
+                  g_key_file_has_key(entry, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_EXEC, NULL)) {
+                g_key_file_set_boolean(entry, G_KEY_FILE_DESKTOP_GROUP,
+                                       G_KEY_FILE_DESKTOP_KEY_DBUS_ACTIVATABLE, FALSE);
+                info = g_desktop_app_info_new_from_keyfile(entry);
+              }
+              g_key_file_free(entry);
+              return info;
+            }
 
             int main(int argc, char **argv) {
               if (argc < 2) {
@@ -664,6 +689,15 @@ let
                 char *address = g_strdup_printf("unix:path=%s/bus", runtime);
                 g_setenv("DBUS_SESSION_BUS_ADDRESS", address, TRUE);
                 g_free(address);
+                if (!in_home()) {
+                  GDesktopAppInfo *exec = load_exec(argv[1]);
+                  if (exec != NULL) {
+                    g_object_unref(info);
+                    info = exec;
+                  } else {
+                    g_printerr("nook: %s only starts over D-Bus; starting in the home\n", argv[1]);
+                  }
+                }
               }
               GList *files = NULL;
               for (int index = argc - 1; index >= 2; index--)

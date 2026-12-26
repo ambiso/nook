@@ -349,7 +349,12 @@ resolves it through the guest's XDG data directories, so what an entry runs is
 decided inside the sandbox. Entries are spawned in their own `app.slice` scope
 and therefore outlive the short-lived entry command; D-Bus activatable entries
 are activated on the guest's own session bus, where their services are
-installed, even in profiles whose commands use the host's proxied bus.
+installed, even in profiles whose commands use the host's proxied bus. D-Bus
+activation cannot carry a directory, and the bus starts applications in the
+guest home. An entry that starts elsewhere therefore runs its `Exec` line
+instead, still with the guest's own bus. Without an `Exec` line it is activated
+in the home, with a warning. An entry's own `Path` wins over the entry
+directory.
 
 `exportDesktopEntries` extends this to entries the guest creates at runtime.
 The host user's `nk sync-desktop-entries` reads the main instance's
