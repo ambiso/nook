@@ -81,6 +81,38 @@ let
     ];
     runScript = "bash";
   };
+  # Answers D-Bus activation as NAME, after a moment to start as real
+  # applications need. Records each call with its files or links. The GUI
+  # applications below become it when their D-Bus service starts them.
+  activated = pkgs.writeScript "activated" ''
+    #!${portalPython}/bin/python3
+    import json, os, sys, time
+    import dbus, dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+
+    name = sys.argv[1]
+
+    def record(*call):
+        with open(os.environ["XDG_RUNTIME_DIR"] + f"/{name}.calls", "a") as output:
+            output.write(json.dumps(call) + "\n")
+
+    class Application(dbus.service.Object):
+        @dbus.service.method("org.freedesktop.Application", in_signature="a{sv}")
+        def Activate(self, platform_data):
+            record("Activate")
+
+        @dbus.service.method("org.freedesktop.Application", in_signature="asa{sv}")
+        def Open(self, uris, platform_data):
+            record("Open", *uris)
+
+    time.sleep(1)
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    application = Application(bus, "/" + name.replace(".", "/"))
+    owner = dbus.service.BusName(name, bus)
+    GLib.MainLoop().run()
+  '';
   # A long-running GUI application. Desktop launchers return once it has
   # started, and it must outlive the entry command that launched it. It
   # records the session bus it was given and, once it has reached the
@@ -92,6 +124,9 @@ let
       printf '%s\n' "''${DBUS_SESSION_BUS_ADDRESS-}" > "$XDG_RUNTIME_DIR/${name}.bus"
       ${pkgs.wayland-utils}/bin/wayland-info > /dev/null
       echo $$ > "$XDG_RUNTIME_DIR/${name}.pid"
+      if [ "''${1-}" = --activated ]; then
+        exec ${activated} "$2"
+      fi
       exec ${pkgs.coreutils}/bin/sleep 300
     '';
   # Launched through D-Bus activation: its desktop entry is DBusActivatable
@@ -103,7 +138,7 @@ let
     cat > "$out/share/dbus-1/services/org.example.SandboxCheck.service" <<SERVICE
     [D-BUS Service]
     Name=org.example.SandboxCheck
-    Exec=$out/bin/check-gui
+    Exec=$out/bin/check-gui --activated org.example.SandboxCheck
     SERVICE
     cat > "$out/share/applications/org.example.SandboxCheck.desktop" <<'DESKTOP'
     [Desktop Entry]
@@ -129,7 +164,7 @@ let
     cat > "$out/share/dbus-1/services/org.example.DbusGui.service" <<SERVICE
     [D-BUS Service]
     Name=org.example.DbusGui
-    Exec=$out/bin/dbus-gui
+    Exec=$out/bin/dbus-gui --activated org.example.DbusGui
     SERVICE
     cat > "$out/share/applications/org.example.DbusGui.desktop" <<'DESKTOP'
     [Desktop Entry]
@@ -156,9 +191,24 @@ let
     Exec=plain-gui %U
     DESKTOP
   '';
-  # Records its arguments, and how GVfs writes a link in its environment.
+  # Records its arguments, and how GVfs writes a link in its environment. Also
+  # has an application that is D-Bus activated, and an entry without a service.
   linkGuiApp = pkgs.runCommand "sandbox-link-gui-test" { } ''
-    mkdir -p "$out/bin" "$out/share/applications"
+    mkdir -p "$out/bin" "$out/share/applications" "$out/share/dbus-1/services"
+    cat > "$out/share/dbus-1/services/org.example.Activated.service" <<SERVICE
+    [D-BUS Service]
+    Name=org.example.Activated
+    Exec=${activated} org.example.Activated
+    SERVICE
+    for name in Activated NoService; do
+      cat > "$out/share/applications/org.example.$name.desktop" <<DESKTOP
+    [Desktop Entry]
+    Type=Application
+    Name=$name
+    Exec=false
+    DBusActivatable=true
+    DESKTOP
+    done
     ln -s ${pkgs.writeScript "link-gui" ''
       #!${portalPython}/bin/python3
       import json, os, sys
@@ -623,6 +673,15 @@ pkgs.testers.runNixOSTest {
         desktopFile = "org.example.LinkGui.desktop";
         packages = [ linkGuiApp ];
         nixosModules = [ { services.gvfs.enable = true; } ];
+      };
+      # NixOS uses dbus-broker unless told otherwise.
+      programs.nook.sandboxes.dbus-daemon = {
+        persistent = false;
+        gpu = false;
+        audio = false;
+        network = false;
+        packages = [ linkGuiApp ];
+        nixosModules = [ { services.dbus.implementation = "dbus"; } ];
       };
       programs.nook.sandboxes.no-portals = {
         hostSessionBus = true;

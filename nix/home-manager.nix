@@ -628,10 +628,11 @@ let
       # Launch a desktop entry file the way `gio launch` does, with four
       # differences. The entry is loaded once, and its own DBusActivatable
       # value (GLib's parse and boolean) selects the guest's bus before any
-      # bus is used, so Nook and GLib cannot disagree about it. The session
-      # bus is flushed before exiting: GLib queues D-Bus activation and its
-      # flush asynchronously, and `gio launch` can exit before either is
-      # sent. Arguments are only ever files or URIs, never options. And links
+      # bus is used, so Nook and GLib cannot disagree about it. D-Bus
+      # activation is waited for, until GLib gives up on an answer:
+      # `gio launch` can exit before it is sent, and dbus-daemon drops the
+      # files and links if their sender exits while the application starts.
+      # Arguments are only ever files or URIs, never options. And links
       # reach the application as given.
       desktopLaunch =
         pkgs.runCommandCC "nook-desktop-launch"
@@ -645,6 +646,10 @@ let
               $(pkg-config --cflags --libs gio-unix-2.0) <<'EOF'
             #include <gio/gdesktopappinfo.h>
             #include <gio/gio.h>
+
+            static void launched(GObject *info, GAsyncResult *result, gpointer data) {
+              *(GAsyncResult **) data = g_object_ref(result);
+            }
 
             int main(int argc, char **argv) {
               if (argc < 2) {
@@ -679,21 +684,21 @@ let
                 }
               }
               GAppLaunchContext *context = g_app_launch_context_new();
+              GAsyncResult *result = NULL;
+              g_app_info_launch_uris_async(G_APP_INFO(info), uris, context, NULL, launched, &result);
+              while (result == NULL)
+                g_main_context_iteration(NULL, TRUE);
               GError *error = NULL;
-              gboolean launched = g_app_info_launch_uris(G_APP_INFO(info), uris, context, &error);
-              if (!launched) {
+              gboolean success = g_app_info_launch_uris_finish(G_APP_INFO(info), result, &error);
+              if (!success) {
                 g_printerr("nook: cannot launch %s: %s\n", argv[1], error->message);
                 g_error_free(error);
               }
-              GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-              if (bus != NULL) {
-                g_dbus_connection_flush_sync(bus, NULL, NULL);
-                g_object_unref(bus);
-              }
+              g_object_unref(result);
               g_list_free_full(uris, g_free);
               g_object_unref(context);
               g_object_unref(info);
-              return launched ? 0 : 1;
+              return success ? 0 : 1;
             }
             EOF
           '';

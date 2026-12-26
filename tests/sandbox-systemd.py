@@ -1069,7 +1069,49 @@ for desktop_id, query in [
         "/home/alice/a b",
     ]
     assert received == expected, (received, expected)
-    cli("stop link-gui")
+
+    # An activated application gets its files and links on either bus, also
+    # while it is still starting: dbus-daemon drops them once their sender is
+    # gone. Then it is running, and is activated again without arguments.
+    for profile, service in [
+        ("link-gui", "dbus-broker.service"),
+        ("dbus-daemon", "dbus.service"),
+    ]:
+        activate = f"nk launch-desktop {profile} org.example.Activated.desktop"
+        cli(
+            f"launch {profile} -- bash -c 'test $(systemctl --user show -P Id dbus.service) = {service}'"
+        )
+        opened = [*links, *["file:///etc/a%20b"] * 2, "file:///home/alice/a%20b"]
+        calls = []
+        for arguments, call in [
+            (["--", *links, *files], ["Open", *opened]),
+            ([], ["Activate"]),
+            (["--", "mailto:c@d.invalid"], ["Open", "mailto:c@d.invalid"]),
+        ]:
+            machine.succeed(as_owner(shlex.join([*activate.split(), *arguments])))
+            calls.append(call)
+            output = cli(
+                f"launch {profile} -- bash -euc "
+                + shlex.quote(
+                    f"""
+                    record="$XDG_RUNTIME_DIR/org.example.Activated.calls"
+                    for _ in $(seq 50); do
+                      test "$(cat "$record" 2>/dev/null | wc -l)" -ge {len(calls)} && break
+                      sleep 0.2
+                    done
+                    cat "$record" || true
+                    """
+                )
+            )
+            received = [json.loads(line) for line in output.splitlines()]
+            assert received == calls, (profile, received, calls)
+    # A failed activation is an error, not silence.
+    for profile in ["link-gui", "dbus-daemon"]:
+        status, output = machine.execute(
+            as_owner(f"nk launch-desktop {profile} org.example.NoService.desktop 2>&1")
+        )
+        assert status == 1 and "nook: cannot launch" in output, (status, output)
+        cli(f"stop {profile}")
 
     with subtest("guest-created desktop entries become sanitized host launchers"):
         # The guest is untrusted: it tries to smuggle host-side behaviour through
