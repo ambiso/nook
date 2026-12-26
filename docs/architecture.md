@@ -422,6 +422,12 @@ request when the caller disconnects. Host fallback goes through the same
 filtered proxy and document grants as host mode. Other interfaces continue
 to use the host.
 
+Ask mode works the same way, except that the bridge first runs a dialog inside
+the guest and sends the request to the chosen side. If the dialog fails, the
+request goes to the host picker. The question is a convenience, not a
+boundary: guest programs can answer it themselves or call the host portal
+directly, but a host file still has to be picked in the host's own picker.
+
 `nix = true` exposes a broker backed by the host daemon. Adding
 `homeManagerModules` also enables it for activation, even with `nix = false`;
 the connection remains available to the instance. The broker connects upstream
