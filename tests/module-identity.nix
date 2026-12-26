@@ -210,6 +210,12 @@ assert !(guest.sandboxes.dev._container.systemd.user.sockets ? sandbox-directory
 assert
   completionOn.home-manager.users.alice.programs.nook.sandboxes.dev._container.systemd.user.sockets
     ? sandbox-directory-completion;
+# The portal frontends are masked for the bridge only. Without portals, the
+# guest gets no units for them.
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-desktop-portal);
+assert !(guest.sandboxes.dev._container.systemd.user.services ? xdg-document-portal);
+assert !configuredPreferences.systemd.user.services.xdg-desktop-portal.enable;
+assert !configuredPreferences.systemd.user.services.xdg-document-portal.enable;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);
