@@ -2093,6 +2093,7 @@ pub fn enter(
     start: &crate::entry_directory::Start,
     host_environment: &[String],
     expected_machine: Option<&str>,
+    stay: bool,
 ) -> Result<i32> {
     use crate::entry_directory::{ENTRY_FALLBACK_FLAG, Start, valid_guest_path};
     let caller: u32 = env::var("PKEXEC_UID")?.parse()?;
@@ -2210,6 +2211,26 @@ pub fn enter(
         "--setenv=NOOK_ENTRY_DIRECTORY={}",
         entry_directory.unwrap_or_default()
     ));
+    if stay {
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Err("a shell for the selector needs a terminal".into());
+        }
+        let stay_entry = profile.get(crate::stay::ENTRY)?;
+        // Runs when the shell is gone, with the same standard output.
+        run.arg(format!("--property=ExecStopPost={stay_entry} report"));
+        let (reader, writer) = io::pipe()?;
+        let status = crate::session_pty::run(
+            run,
+            machine,
+            profile.guest_uid()?,
+            stay_entry,
+            &[],
+            relay_mode,
+            Some(writer),
+        )?;
+        crate::stay::report(crate::stay::requested(reader))?;
+        return Ok(status);
+    }
     if io::stdin().is_terminal() && io::stdout().is_terminal() {
         return crate::session_pty::run(
             run,
@@ -2218,6 +2239,7 @@ pub fn enter(
             profile.get("entry")?,
             command,
             relay_mode,
+            None,
         );
     }
     run.arg("--").arg(profile.get("entry")?).args(command);

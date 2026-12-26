@@ -19,6 +19,9 @@ use std::{
     time::Duration,
 };
 
+/// Run `entry` on a terminal of its own in the guest, relayed to ours. With
+/// `requests`, its standard output is that pipe instead, and our standard
+/// output is taken, so the terminal is on standard error.
 pub(crate) fn run(
     mut command: Command,
     machine: &str,
@@ -26,6 +29,7 @@ pub(crate) fn run(
     entry: &str,
     args: &[String],
     landlock: crate::landlock::Mode,
+    requests: Option<io::PipeWriter>,
 ) -> Result<i32> {
     // systemd-run --machine --pty also uses OpenMachinePTY, but never tells
     // machined which user will open the slave. Get the same PTY and set its
@@ -59,20 +63,28 @@ pub(crate) fn run(
     fchmod(&slave, Mode::RUSR | Mode::WUSR)?;
 
     let input = io::stdin();
-    let output = io::stdout();
+    let (stdout, stderr) = (io::stdout(), io::stderr());
+    let output = match requests {
+        Some(_) => stderr.as_fd(),
+        None => stdout.as_fd(),
+    };
     let resized = SignalPipe::new(&[SIGWINCH, SIGCONT])?;
     let interrupted = SignalPipe::new(&[SIGHUP, SIGINT, SIGQUIT, SIGTERM])?;
     tcsetwinsize(&master, tcgetwinsize(&input)?)?;
     let _input_mode = RawTerminal::new(input.as_fd())?;
-    let _output_mode = RawTerminal::new(output.as_fd())?;
+    let _output_mode = RawTerminal::new(output)?;
 
+    let guest_stdout = match requests {
+        Some(pipe) => Stdio::from(pipe),
+        None => Stdio::from(slave.try_clone()?),
+    };
     command
         .arg(format!("--property=TTYPath={path}"))
         .arg("--")
         .arg(entry)
         .args(args)
         .stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
+        .stdout(guest_stdout)
         .stderr(Stdio::from(slave));
     let mut child = command
         .spawn()
@@ -93,7 +105,7 @@ pub(crate) fn run(
         forward(
             &master,
             input.as_fd(),
-            output.as_fd(),
+            output,
             &resized,
             &interrupted,
             &exited,

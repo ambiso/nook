@@ -1,0 +1,24 @@
+# Read through --rcfile in place of ~/.bashrc. The user's startup files decide
+# what this Bash can tell about its prompt, so Nook's part loads after them.
+__nook_stay_load() {
+  # The first prompt keeps the status that ~/.bashrc left.
+  local exit_status=$?
+  # An array, as those never reach the environment, whatever the user's options
+  # are.
+  declare -gA __nook_stay=([file]=$XDG_RUNTIME_DIR/nook-stay-$INVOCATION_ID)
+  # ble.sh comes with an implementation of bash-preexec, so it is asked first.
+  if [[ -n ${BLE_VERSION-} ]] && declare -F blehook ble-bind >/dev/null; then
+    . @blesh@
+  else
+    . @plain@
+    if [[ -n ${bash_preexec_imported-${__bp_imported-}} ]]; then
+      . @bash-preexec@
+    fi
+  fi
+  unset -f __nook_stay_load
+  return "$exit_status"
+}
+if [[ -f ~/.bashrc ]]; then
+  . ~/.bashrc
+fi
+__nook_stay_load

@@ -164,6 +164,41 @@ name. Older running generations ignore the
 setting until restarted. This translation does not add mounts or expose
 another instance's files.
 
+A shell opened by `nk --stay` tells `nk` what comes next, apart from its exit
+status, which cannot tell a bare `exit` after a failed command from `exit 1`.
+A profile whose shell is Bash, Zsh or Fish names a `stayEntry` script. For
+`enter --stay`, the helper runs it instead of the entry script, with a pipe
+rather than the terminal as standard output, and once more as the unit's
+`ExecStopPost`. The script moves standard output back to the terminal and starts
+the shell through the usual entry script with Nook's hooks: `--rcfile` for Bash,
+`ZDOTDIR` for Zsh, `--init-command` for Fish. When the shell exits, a hook writes
+its request to a file in the guest's runtime directory named after the unit's
+invocation ID, and the second run copies it to the pipe. So no process in the
+shell inherits the pipe, and its environment holds nothing of this. A signal
+that ends the shell discards the request.
+
+Bash's part comes in three variants, and `nix/stay-shortcuts/bash/bashrc` picks
+one after the user's startup files have run. Plain Bash gets a command in front
+of the user's EXIT trap. It tells `exit`, `exit 42` and Ctrl+D apart by
+`BASH_COMMAND` and the function stack. With bash-preexec loaded, a function in
+`precmd_functions` and one in `preexec_functions` add whether a command has run
+since the prompt. With ble.sh loaded, `blehook` registers the exit hook, and
+`ble-bind` wraps the widget bound to Ctrl+C.
+
+Only ble.sh gives Bash the second Ctrl+C. Bash runs no script when Ctrl+C cancels
+a line, and tells none afterwards whether that line was empty. A `bind -x`
+binding would see the line, but only with the terminal's interrupt key turned
+off at the prompt. Then Ctrl+C can no longer cancel a command that continues on
+a second line or interrupt a completion. It also needs `PS0` and
+`PROMPT_COMMAND` to turn the key back on for each command, so a configuration
+that sets `PS0` leaves running commands uninterruptible, and nested shells
+inherit an exported `PROMPT_COMMAND`.
+
+The guest can write anything to the pipe. The helper reads at most 16 bytes, once
+the unit has ended and without waiting, and passes on only the words `return`
+and `quit`; `nk` checks its end the same way. Everything else shows the usual
+exit screen. Running generations without `stayEntry` are entered as before.
+
 Entry-directory completion is off unless a sandbox sets `directoryCompletion`,
 and always off in ephemeral instances, by design: they have no saved entry
 directory, so the selector never completes in them. For the main and named

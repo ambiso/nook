@@ -15,10 +15,11 @@ use nook::{
     config::{
         self, Profile, Result, catalog, valid_forwarded_environment_assignment, valid_instance,
     },
-    desktop, entry_directory, host_paths, storage,
+    desktop, entry_directory, host_paths, stay, storage,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashMap},
     env, fs,
     io::{self, IsTerminal, Read, Write},
@@ -560,6 +561,8 @@ fn bring_up(
 #[derive(Clone, Copy)]
 enum EntryPoint<'a> {
     Command(&'a [String]),
+    /// The shell from `nk --stay`, and what it asks for when it exits.
+    Selector(&'a Cell<Option<stay::Next>>),
     Shell(&'a [String]),
     Desktop(&'a [String]),
     Resume(&'a resume::Session),
@@ -573,6 +576,7 @@ impl EntryPoint<'_> {
             Self::Command(args) => {
                 enter.args(args);
             }
+            Self::Selector(_) => {}
             Self::Shell(args) => {
                 enter.arg(running.get("shell")?).args(args);
             }
@@ -683,13 +687,30 @@ fn enter_instance(
     for assignment in forwarded_environment(&running) {
         enter.arg("--host-environment").arg(assignment);
     }
+    // Without shortcuts for its shell, the running generation opens it as any
+    // other entry does.
+    let next = match entry_point {
+        EntryPoint::Selector(next)
+            if running.values.contains_key(stay::ENTRY) && resume::interactive() =>
+        {
+            enter.arg("--stay");
+            Some(next)
+        }
+        _ => None,
+    };
     entry_point.append_to(&mut enter, &running)?;
     // The instance runs: drop the starting record, and an error left by an
     // earlier failed entry. What runs inside reports for itself.
     status.clear();
     let registration = resumable_session(profile, &running, instance, entry_point, &entry.start)
         .and_then(resume::register);
-    let exit = enter.status();
+    let exit = match next {
+        Some(next) => stay::enter(&mut enter).map(|(exit, requested)| {
+            next.set(requested);
+            exit
+        }),
+        None => enter.status(),
+    };
     if let Some(registration) = registration {
         registration.finish(&exit, is_running(profile, instance));
     }
@@ -713,7 +734,7 @@ fn resumable_session(
     }
     match entry_point {
         EntryPoint::Resume(session) => return Some(session.clone()),
-        EntryPoint::Command([]) | EntryPoint::Shell([]) => {}
+        EntryPoint::Command([]) | EntryPoint::Selector(_) | EntryPoint::Shell([]) => {}
         _ => return None,
     }
     let path = |p: &Path| entry_directory::valid_guest_path(p).map(str::to_owned);
@@ -1294,18 +1315,29 @@ fn run_selector(profiles: &[Profile], stay: bool) -> Result<i32> {
     let mut previous = None;
     while let Some(choice) = tui::select(profiles, previous.as_ref())? {
         let profile = &profiles[choice.profile];
+        let requested = Cell::new(None);
         let result = launch(
             profile,
             &choice.instance,
             true,
-            EntryPoint::Command(&[]),
+            if stay {
+                EntryPoint::Selector(&requested)
+            } else {
+                EntryPoint::Command(&[])
+            },
             entry_directory::Choice::Saved,
         );
         if !stay {
             return result;
         }
-        let next = tui::exit_screen::show(profile.get("name")?, &choice.instance, &result)?;
-        if next == tui::exit_screen::Next::Quit {
+        let next = match requested.get() {
+            Some(next) => {
+                tui::exit_screen::reset()?;
+                next
+            }
+            None => tui::exit_screen::show(profile.get("name")?, &choice.instance, &result)?,
+        };
+        if next == stay::Next::Quit {
             break;
         }
         previous = Some(choice);
@@ -1468,6 +1500,20 @@ mod tests {
             outcome,
             Err(tui::completion::Unavailable::Failed(_))
         ));
+    }
+
+    #[test]
+    fn a_stay_request_comes_from_standard_output_alone() {
+        let run = |script: &str| {
+            let (status, next) = stay::enter(Command::new("sh").args(["-c", script])).unwrap();
+            (status.code(), next)
+        };
+        assert_eq!(
+            run("printf return; exit 3"),
+            (Some(3), Some(stay::Next::Selector))
+        );
+        assert_eq!(run("printf quit"), (Some(0), Some(stay::Next::Quit)));
+        assert_eq!(run("printf quit >&2; exit 3"), (Some(3), None));
     }
 
     #[test]

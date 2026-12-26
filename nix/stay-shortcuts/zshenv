@@ -1,0 +1,15 @@
+# zsh finds this file through ZDOTDIR. The user's own value, if any, is the
+# first argument: put it back, so that zsh and nested shells read the user's
+# files.
+if (( $# )); then
+  ZDOTDIR=$1
+  shift
+else
+  unset ZDOTDIR
+fi
+if [[ -o interactive ]]; then
+  builtin source @hooks@
+fi
+if [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]]; then
+  builtin source "${ZDOTDIR:-$HOME}/.zshenv"
+fi

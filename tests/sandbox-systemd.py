@@ -1252,9 +1252,11 @@ for desktop_id, query in [
     # With --stay, leaving the shell resets the terminal, says how it ended,
     # and Enter reopens the selector on the row just left. A search selects
     # n-from-tui the first time; the reopened selector has no search, so the
-    # second Enter reaches n-from-tui only if the cursor is back on it. Ctrl+D
-    # then quits with status 0. Each wait polls for a file the shell creates
-    # last.
+    # second Enter reaches n-from-tui only if the cursor is back on it. A bare
+    # exit returns there directly, and so does Ctrl+D in the next shell. The
+    # last one asks to quit, as a shell with the second Ctrl+C does; the
+    # fixture's plain Bash has none. nk then ends with status 0. Each wait polls
+    # for a file the shell creates last.
     from_tui_home = "/home/alice/.sandbox/check/instances/n-from-tui/home"
 
     def wait_for(name):
@@ -1268,16 +1270,20 @@ for desktop_id, query in [
         "printf 'printf \"\\\\033[31m\"; touch ~/stay-left; exit 3\\r'; "
         + wait_for("stay-left")
         + "printf '\\r'; sleep 1; printf '\\r'; sleep 2; "
-        "printf 'touch ~/stay-again; exit\\r'; "
+        "printf 'test -t 0 && test -t 1 && test -t 2 && touch ~/stay-again; exit\\r'; "
         + wait_for("stay-again")
-        + "printf '\\004') | "
+        + "sleep 1; printf '\\r'; sleep 2; printf 'touch ~/stay-eof; false\\r'; "
+        + wait_for("stay-eof")
+        + "sleep 1; printf '\\004'; sleep 2; printf '\\r'; sleep 2; "
+        "printf 'trap \"printf quit > $XDG_RUNTIME_DIR/nook-stay-$INVOCATION_ID\" EXIT; "
+        "touch ~/stay-quit; exit\\r'; " + wait_for("stay-quit") + "sleep 5) | "
         + as_owner(
             "TERM=xterm-256color timeout 60 script --quiet --return --command "
             "'stty rows 24 cols 100; nk --stay --profiles /tmp/sandbox-tui-profiles' "
             "/tmp/sandbox-tui-stay.log"
         )
     )
-    machine.succeed(f"test -e {from_tui_home}/stay-again")
+    machine.succeed(f"cd {from_tui_home} && ls stay-again stay-eof stay-quit")
     stay_log = machine.succeed("cat /tmp/sandbox-tui-stay.log")
     left = stay_log.index("Shell in check n-from-tui exited with status 3.")
     red = stay_log.rindex("\x1b[31m", 0, left)
@@ -1289,9 +1295,11 @@ for desktop_id, query in [
         in stay_log[red:left]
     ), stay_log[red:left]
     assert "Enter: back to Nook" in stay_log[left:]
-    again = stay_log.index("Shell in check n-from-tui exited (status 0).", left)
-    reopened = stay_log[left:again]
-    assert "\x1b[?1049h" in reopened and "Nook" in reopened, "selector did not reopen"
+    # Only the first shell led to the exit screen; the other three said what
+    # comes next. The selector opened after each of the first three.
+    reopened = stay_log[left:].split("\x1b[?1049h")
+    assert len(reopened) == 4 and all("Nook" in part for part in reopened[1:]), reopened
+    assert stay_log.count("Shell in check n-from-tui") == 1, stay_log[left:]
 
     # NOOK_STAY, as the wrapper sets it for programs.nook.stay, gives way to
     # --no-stay: nk exits with the shell's status, without the exit screen.

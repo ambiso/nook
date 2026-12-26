@@ -128,6 +128,7 @@
             pkgs = pkgsFor system;
             inherit home-manager;
           };
+          stay-shortcuts = import ./tests/stay-shortcuts.nix { pkgs = pkgsFor system; };
           portal-uid-matched = import ./tests/portal-uid.nix {
             pkgs = pkgsFor system;
             inherit home-manager;

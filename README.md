@@ -615,18 +615,58 @@ appear beneath it. When a search matches only a child, its profile stays visible
 for context and the cursor moves among the matches.
 
 By default, leaving a shell launched from the selector exits `nk` with the
-shell's status. With `nk --stay`, Nook resets the terminal's colors and modes
-and prints the result below the shell output. A successful exit appears in
-green and an error in red.
+shell's status. With `nk --stay`, what you do at the shell's prompt decides what
+comes next. In the table, *selector* reopens the selector, and *result* shows how the
+shell ended:
+
+| At the shell's prompt | Zsh | Fish | Bash with [ble.sh](https://github.com/akinomyoga/ble.sh) | Bash with [bash-preexec](https://github.com/rcaloras/bash-preexec) | Bash |
+| --- | --- | --- | --- | --- | --- |
+| Ctrl+D on an empty line | selector | selector | selector | selector | selector |
+| `exit` or `exit 0`, also after a command that failed | selector | selector | selector | selector | selector |
+| Ctrl+C on an empty line | offers to quit | offers to quit | offers to quit | new prompt | new prompt |
+| Ctrl+C again | quits with status 0 | quits with status 0 | quits with status 0 | new prompt | new prompt |
+| any other key after the offer | withdraws it | withdraws it | withdraws it | no offer | no offer |
+| `exit 42`, a crash, a kill | result | result | result | result | result |
+| no input for `TMOUT` seconds | result | no such limit | result | result | selector |
+
+Ctrl+C still interrupts a running command and cancels a line you have typed
+something on; neither counts as the first press. The offer looks like this:
+
+```text
+^C
+(To quit Nook, press Ctrl+C again. Ctrl+D returns to the selector.)
+```
+
+Bash itself has no offer because it does not tell its startup files whether the
+line that Ctrl+C cancelled was empty, and bash-preexec does not either. In shells
+other than Bash, Zsh and Fish, every exit shows the result.
+
+To show the result, Nook resets the terminal's colors and modes and prints it
+below the shell output. A successful exit appears in green and an error in red.
 
 ```text
 Shell in dev n-example exited with status 3.
 Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit
 ```
 
-**Enter** reopens the selector on the same instance, or on the first row if
-that instance is gone. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
-with status 0. To enable this behavior by default, set `programs.nook.stay = true`
+**Enter** reopens the selector. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit
+`nk` with status 0. The selector always reopens on the same instance, or on the
+first row if that instance is gone.
+
+The shortcuts load after your own startup files and keep your key bindings and
+traps. Nook uses ble.sh or bash-preexec only if those files load it, and prefers
+ble.sh if they load both. Some setups lose a shortcut:
+
+- If ble.sh is loaded but not attached, Bash behaves as without it.
+- If Ctrl+C runs something other than a ble.sh widget there, as with
+  `ble-bind -x`, it makes no offer.
+- If you replace the EXIT trap at the prompt of a Bash without ble.sh, or set
+  `shell` to a wrapper around Bash, every exit shows the result.
+
+Shells started inside the shell, and all other ways to enter an instance, are
+unchanged.
+
+To enable this behavior by default, set `programs.nook.stay = true`
 in Home Manager or export `NOOK_STAY=1`. Use `nk --no-stay` to turn it off for
 one run. These settings only affect the interactive selector.
 

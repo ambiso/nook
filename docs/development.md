@@ -190,6 +190,17 @@ Its `libfuzzer-sys` dependency is `(MIT OR Apache-2.0) AND NCSA`, for the
 bundled libFuzzer; `deny.toml` allows NCSA for that crate alone. The fuzz
 binaries are only built for testing and never distributed.
 
+## Shell shortcuts of `nk --stay`
+
+```sh
+nix build --print-build-logs .#checks.x86_64-linux.stay-shortcuts
+```
+
+This opens Bash (alone, with ble.sh and with bash-preexec), Zsh and Fish through their `stayEntry` scripts, each in a
+pseudo-terminal, presses the keys, and compares what the shell requests, what the
+user's traps see and what nested shells inherit. It needs no VM; the integration
+test below covers the way from the guest to `nk`.
+
 ## NixOS integration test
 
 ```sh

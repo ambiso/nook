@@ -7,6 +7,7 @@ use crossterm::{
     style::Stylize,
     terminal,
 };
+use nook::stay::Next;
 use std::{
     io::{self, Write},
     time::Duration,
@@ -100,12 +101,6 @@ fn ask_alternate_screen(output: &mut impl Write) -> io::Result<AlternateScreen> 
 
 const HINT: &str = "Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit";
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Next {
-    Selector,
-    Quit,
-}
-
 /// The line saying how the entry ended, and whether that was a success.
 fn outcome(profile: &str, instance: &str, result: &Result<i32>) -> (String, bool) {
     match result {
@@ -135,6 +130,13 @@ fn next(key: event::KeyEvent) -> Option<Next> {
         KeyCode::Char('c' | 'd') if control => Some(Next::Quit),
         _ => None,
     }
+}
+
+/// Reset the terminal after a shell that said what comes next.
+pub fn reset() -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    write!(output, "{RESET}")?;
+    output.flush()
 }
 
 /// Below the entry's own output, which stays in the scrollback: reset the

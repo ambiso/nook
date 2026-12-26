@@ -579,6 +579,16 @@ let
         fi
         exec ${lib.getExe shellPackage}
       '';
+      # The shell that `nk --stay` opens; null if its kind has no shortcuts.
+      stayEntry = import ./stay-shortcuts.nix {
+        inherit
+          lib
+          pkgs
+          name
+          shellPackage
+          entry
+          ;
+      };
 
       # Launch a desktop entry by its ID, resolved inside the guest like any
       # XDG launcher would: the user's data home first, then the data dirs,
@@ -868,6 +878,9 @@ let
             # Only then: a sandbox without it keeps its manifest unchanged.
             resume = 1;
             resumeLauncher = resumeLauncher;
+          }
+          // lib.optionalAttrs (stayEntry != null) {
+            inherit stayEntry;
           }
           // lib.optionalAttrs cfg.directoryCompletion {
             # Only then: a sandbox without it keeps its manifest unchanged.

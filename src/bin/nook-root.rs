@@ -53,6 +53,10 @@ struct Enter {
     host_environment: Vec<String>,
     #[arg(long)]
     expected_machine: Option<String>,
+    /// Open the shell for `nk --stay`: the terminal is on standard input and
+    /// error, and what the shell asks for next goes to standard output
+    #[arg(long, conflicts_with = "command")]
+    stay: bool,
     #[arg(last = true)]
     command: Vec<String>,
 }
@@ -162,6 +166,7 @@ fn run() -> Result<i32> {
                 &start,
                 &request.host_environment,
                 request.expected_machine.as_deref(),
+                request.stay,
             )
         }
         Action::Delete(request) => {
@@ -271,5 +276,15 @@ mod tests {
             OsStr::new("/etc"),
         ]);
         assert!(both.is_err());
+    }
+
+    #[test]
+    fn only_the_shell_can_be_entered_for_stay() {
+        let enter = |arguments: &[&str]| {
+            enter(&arguments.iter().map(OsStr::new).collect::<Vec<_>>()).map(|enter| enter.stay)
+        };
+        assert!(enter(&["--stay", "--"]).unwrap());
+        assert!(!enter(&["--", "--stay"]).unwrap());
+        assert!(enter(&["--stay", "--", "true"]).is_err());
     }
 }

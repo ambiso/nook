@@ -8,5 +8,6 @@ pub mod entry_directory;
 pub mod host_paths;
 pub mod landlock;
 mod session_pty;
+pub mod stay;
 pub mod storage;
 pub mod supervise;
