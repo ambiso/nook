@@ -356,6 +356,9 @@ sandboxes small. Turn them on where you work in a shell:
 programs.nook.sandboxes.dev.documentation = true;
 ```
 
+While documentation is off, Home Manager in the guest leaves out its `man` and
+the `home-configuration.nix` man page too.
+
 The NixOS manual and `nixos-help` stay out, as in other NixOS containers. Add
 them with `documentation.nixos.enable = true` in the sandbox's `nixosModules`.
 

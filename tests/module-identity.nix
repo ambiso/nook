@@ -127,6 +127,17 @@ let
     lib.elem pkgs.man-db guest.environment.systemPackages
     && lib.elem "/share/man" guest.environment.pathsToLink;
   documentationOn = documentationGuest { documentation = true; };
+  # What Home Manager in the guest does about man pages.
+  homeMan =
+    sandbox:
+    let
+      home = (documentationGuest ({ homeManager = true; } // sandbox)).home-manager.users.alice;
+    in
+    {
+      man = home.programs.man.enable;
+      manual = home.manual.manpages.enable;
+    };
+  homeManOf = man: manual: { inherit man manual; };
   preferenceOverrides = {
     MOZ_ENABLE_WAYLAND = "0";
     QT_QPA_PLATFORM = "xcb";
@@ -216,6 +227,27 @@ assert
     documentation = true;
     nixosModules = [ "${pkgs.path}/nixos/modules/profiles/minimal.nix" ];
   }).documentation.enable;
+# Home Manager's man and its own man page follow the guest's documentation,
+# unless its modules set them, also when that is only a default.
+assert homeMan { } == homeManOf false false;
+assert homeMan { documentation = true; } == homeManOf true true;
+assert homeMan { nixosModules = [ { documentation.enable = true; } ]; } == homeManOf true true;
+assert
+  homeMan {
+    documentation = true;
+    nixosModules = [ { documentation.enable = false; } ];
+  } == homeManOf false false;
+assert
+  homeMan { homeManagerModules = [ { programs.man.enable = true; } ]; } == homeManOf true false;
+assert
+  homeMan {
+    homeManagerModules = [
+      {
+        programs.man.enable = lib.mkDefault true;
+        manual.manpages.enable = lib.mkDefault true;
+      }
+    ];
+  } == homeManOf true true;
 assert automatic.users.users.alice.uid == null;
 assert !guest.hostIntegration.enable;
 assert !(automatic.home-manager.users.alice.home.activation ? installNookHost);
