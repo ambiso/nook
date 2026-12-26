@@ -73,6 +73,9 @@ fn main() -> Result<(), String> {
         on_close.quit();
         glib::Propagation::Proceed
     });
+    // GTK hides the focus ring when the window opens and again after three
+    // seconds. Keep it, so it is always clear which button Enter activates.
+    window.connect_focus_visible_notify(|window| window.set_focus_visible(true));
     window.present();
     main_loop.run();
     println!("{}", choice.get());

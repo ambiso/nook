@@ -241,9 +241,9 @@ For a KDE host, check the selected backend in the host session separately.
    Repeat with KDE as the guest backend, and with Luciole if your nixpkgs has
    it. Check the contents from both sides.
 3. In ask mode, press Enter to choose Guest. Choose Host next, then reopen
-   the dialog. Host should have focus. Escape should open neither picker.
-   A second instance should start on Guest. Stop and restart the first
-   instance to check that its selection resets.
+   the dialog. Host should have the focus ring. Escape should open neither
+   picker. A second instance should start on Guest. Stop and restart the
+   first instance to check that its selection resets.
 4. Configure a missing backend before a working one. Verify the second
    guest backend opens. Leave only the missing backend and check for the
    host picker and a log entry. Cancelling a working guest picker must
