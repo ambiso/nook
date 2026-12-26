@@ -446,7 +446,7 @@ the sandbox.
     nook = {
       nix = true;
       podman = true;
-      portals = true;
+      portals.enable = true;
       startX = true;
       extraSystemCalls = [ "perf_event_open" ]; # Let perf profile guest processes.
       devices = [ "/dev/kvm" ];
@@ -466,7 +466,7 @@ the sandbox.
     nook = {
       guiEntryPoint = "/bin/zotero";
       desktopFile = "zotero.desktop";
-      portals = true;
+      portals.enable = true;
       audio = false;
       environment.MOZ_ENABLE_WAYLAND = "1";
       # Let a host browser's Zotero Connector reach this instance.
@@ -490,7 +490,7 @@ the sandbox.
       # Add host launchers for the game shortcuts Steam creates.
       exportDesktopEntries = true;
       startX = true;
-      portals = true;
+      portals.enable = true;
       devices = [ "/dev/input" "/dev/uinput" "/dev/bus/usb" ];
       devicePatterns = [ "/dev/hidraw*" ];
     };
@@ -515,7 +515,7 @@ the sandbox.
       guiEntryPoint = "/bin/heroic";
       desktopFile = "com.heroicgameslauncher.hgl.desktop";
       startX = true;
-      portals = true;
+      portals.enable = true;
       devices = [ "/dev/input" "/dev/uinput" "/dev/bus/usb" ];
       devicePatterns = [ "/dev/hidraw*" ];
     };
@@ -534,7 +534,7 @@ the sandbox.
     nook = {
       guiEntryPoint = "/bin/signal-desktop";
       desktopFile = "signal.desktop";
-      portals = true;
+      portals.enable = true;
       hostSessionBus = true;
       sessionBusPolicies."org.freedesktop.secrets" = "talk";
     };

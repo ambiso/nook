@@ -15,6 +15,8 @@
   startX,
   podman,
   portals,
+  fileChooser,
+  sandboxName,
   inheritAppearance,
   remountProcfs,
   nixBuildLogs,
@@ -405,6 +407,10 @@ in
       done
     '';
   };
+  # Guest backend packages can bring in a second frontend. Only the bridge
+  # should own Desktop and Documents on the user bus.
+  systemd.user.services.xdg-desktop-portal = lib.mkIf portals { enable = false; };
+  systemd.user.services.xdg-document-portal = lib.mkIf portals { enable = false; };
   systemd.user.services.sandbox-portals = lib.mkIf portals {
     description = "Host desktop portals on the sandbox session bus";
     wantedBy = [ "default.target" ];
@@ -412,6 +418,11 @@ in
     environment = {
       DBUS_SESSION_BUS_ADDRESS = "unix:path=%t/bus";
       RUST_BACKTRACE = "1";
+      NOOK_GUEST_CHOOSER = lib.mkIf (fileChooser != "host") "1";
+      NOOK_SANDBOX = lib.mkIf (fileChooser == "ask") sandboxName;
+      NOOK_ASK_CHOOSER =
+        lib.mkIf (fileChooser == "ask")
+          "${pkgs.callPackage ../portal-chooser { }}/bin/nk-portal-chooser";
     };
     serviceConfig = {
       ExecStart = "${launcher}/bin/nk --portal-bridge unix:path=/run/host/portal-bus";

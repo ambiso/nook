@@ -211,3 +211,40 @@ had equivalent runtime testing.
 Format Nix with `nix fmt`. The Python fixtures use Ruff formatting. VM driver
 scripts receive `machine` and fixture constants from Nix, so standalone Python
 linters will report those injected names as undefined.
+
+### Checking file dialogs on a desktop
+
+In a disposable sandbox with VS Code, set `portals.enable = true;` and
+install the guest portal packages as in the README. Use a fresh instance
+after each configuration change. To see the guest's backend preferences
+and service environment, run these from the host (replace `dev` if needed).
+
+```sh
+nk launch dev -- cat /etc/xdg/xdg-desktop-portal/portals.conf
+nk launch dev --join -- systemctl --user show sandbox-portals -p Environment
+nk launch dev --join -- sh -c 'cat "${XDG_STATE_HOME:-$HOME/.local/state}/nook/portals.log"'
+```
+
+The log is created on failure. Also check the guest's user configuration,
+which takes precedence over the system file. For a KDE guest use
+`pkgs.kdePackages.xdg-desktop-portal-kde` with the backend name `kde`.
+For a KDE host, check the selected backend in the host session separately.
+
+1. Create different files in the host and guest homes. Set
+   `files.simpleDialog.enable` to false in VS Code and start it inside the
+   guest with `nk launch dev --join -- code --new-window`. Use File → Open
+   File, Open Folder and Save As. Only dialogs using the desktop portal
+   pass through the bridge.
+2. In host mode, select the host file and check that its guest path is
+   under `$XDG_RUNTIME_DIR/doc`. Verify that a sibling file was not granted.
+   In guest mode, verify the GTK picker sees the guest home and saves there.
+   Repeat with KDE as the guest backend, and with Luciole if your nixpkgs has
+   it. Check the contents from both sides.
+3. In ask mode, press Enter to choose Guest. Choose Host next, then reopen
+   the dialog. Host should have the focus ring. Escape should open neither
+   picker. A second instance should start on Guest. Stop and restart the
+   first instance to check that its selection resets.
+4. Configure a missing backend before a working one. Verify the second
+   guest backend opens. Leave only the missing backend and check for the
+   host picker and a log entry. Cancelling a working guest picker must
+   never open the host picker. Repeat with both `hostSessionBus` values.

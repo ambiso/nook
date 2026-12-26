@@ -18,6 +18,51 @@ let
     Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Notification;
     PORTAL
   '';
+  guestPortal = pkgs.writeTextDir "share/xdg-desktop-portal/portals/guesttest.portal" ''
+    [portal]
+    DBusName=org.freedesktop.impl.portal.desktop.guesttest
+    Interfaces=org.freedesktop.impl.portal.FileChooser;
+  '';
+  guestChooser = fileChooser: hostSessionBus: {
+    inherit hostSessionBus;
+    audio = false;
+    network = false;
+    packages = [ portalPython ];
+    portals = {
+      enable = true;
+      inherit fileChooser;
+    };
+    nixosModules = [
+      {
+        xdg.portal = {
+          enable = true;
+          extraPortals = [ guestPortal ];
+          config.common.default = [ "guesttest" ];
+        };
+        systemd.user.services.guest-test-portal = {
+          wantedBy = [ "default.target" ];
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "org.freedesktop.impl.portal.desktop.guesttest";
+            ExecStart = "${portalPython}/bin/python3 ${./sandbox-guest-backend.py}";
+          };
+        };
+      }
+      (
+        { lib, ... }:
+        lib.mkIf (fileChooser == "ask") {
+          systemd.user.services.sandbox-portals.environment.NOOK_ASK_CHOOSER = lib.mkForce (
+            toString (
+              pkgs.writeShellScript "answer-guest" ''
+                echo "$@" >> "$HOME/prompts"
+                echo guest
+              ''
+            )
+          );
+        }
+      )
+    ];
+  };
   urlHandler = pkgs.makeDesktopItem {
     name = "sandbox-url-test";
     desktopName = "Sandbox URL test";
@@ -180,6 +225,7 @@ pkgs.testers.runNixOSTest {
       updated.configuration.home-manager.users.alice.programs.nook.sandboxes = {
         check = {
           environment.NOOK_TEST_REVISION = pkgs.lib.mkForce "updated";
+          portals.fileChooser = "guest";
           homeManagerModules = [
             {
               home.file.reload-version.text = "updated\n";
@@ -383,7 +429,7 @@ pkgs.testers.runNixOSTest {
         ];
         devicePatterns = [ "/dev/sandbox-hotplug*" ];
         hostSessionBus = false;
-        portals = true;
+        portals.enable = true;
         # Extra application permissions must not replace portal access.
         sessionBusPolicies."org.freedesktop.secrets" = "talk";
         dnsSearch = [ "sandbox.test" ];
@@ -536,8 +582,12 @@ pkgs.testers.runNixOSTest {
           }
         ];
       };
+      programs.nook.sandboxes.guest = guestChooser "guest" false;
+      programs.nook.sandboxes.guestbus = guestChooser "guest" true;
+      programs.nook.sandboxes.ask = guestChooser "ask" false;
+      programs.nook.sandboxes.askbus = guestChooser "ask" true;
       programs.nook.sandboxes.direct = {
-        portals = true;
+        portals.enable = true;
         hostSessionBus = true;
         gpu = false;
         audio = false;
@@ -645,6 +695,7 @@ pkgs.testers.runNixOSTest {
       COREUTILS = "${pkgs.coreutils}"
       MOUNT = "${pkgs.util-linux}/bin/mount"
       PORTAL_CLIENT = "${./sandbox-portal-client.py}"
+      GUEST_CLIENT = "${./sandbox-guest-client.py}"
       APPEARANCE_CLIENT = "${./sandbox-appearance-client.py}"
       DESKTOP_PYTHON = "${portalPython}/bin/python3"
       BENCHMARK_SCRIPT = "${./benchmark-sandbox.py}"

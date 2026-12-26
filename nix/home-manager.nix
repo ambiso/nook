@@ -475,9 +475,9 @@ let
           running | degraded) ;;
           *) echo "User manager failed: $status" >&2; exit 1 ;;
         esac
-        ${lib.optionalString cfg.portals "${pkgs.systemd}/bin/systemctl --user start sandbox-portals.service"}
+        ${lib.optionalString cfg.portals.enable "${pkgs.systemd}/bin/systemctl --user start sandbox-portals.service"}
         ${lib.optionalString (
-          cfg.inheritAppearance && !cfg.portals
+          cfg.inheritAppearance && !cfg.portals.enable
         ) "${pkgs.systemd}/bin/systemctl --user start sandbox-appearance.service"}
       '';
 
@@ -542,7 +542,12 @@ let
         export PATH=${sessionTools}/bin:/run/wrappers/bin:$PATH
         unset DBUS_SYSTEM_BUS_ADDRESS DISPLAY XAUTHORITY
         ${lib.optionalString cfg.startX "export DISPLAY=:0"}
-        ${lib.optionalString cfg.hostSessionBus "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/host/session-bus"}
+        ${
+          if cfg.portals.enable && cfg.portals.fileChooser != "host" then
+            ''export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"''
+          else
+            lib.optionalString cfg.hostSessionBus "export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/host/session-bus"
+        }
         ${lib.optionalString (
           cfg.systemBusPolicies != { }
         ) "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/host/system-bus"}
@@ -727,12 +732,14 @@ let
               environment
               startX
               podman
-              portals
               inheritAppearance
               remountProcfs
               nixBuildLogs
               dnsSearch
               ;
+            portals = cfg.portals.enable;
+            fileChooser = cfg.portals.fileChooser;
+            sandboxName = name;
             devicePatterns =
               cfg.devicePatterns ++ lib.optional (lib.elem "hidraw" ruleSubsystems) devicePaths.hidraw;
             inherit resourceLimits;
@@ -762,8 +769,8 @@ let
       # otherwise that extra policy silently disables the selected portals.
       sessionRules =
         rules cfg.sessionBusPolicies
-        ++ lib.optional cfg.portals "--talk=org.freedesktop.portal.*"
-        ++ lib.optionals (cfg.inheritAppearance && !cfg.portals) [
+        ++ lib.optional cfg.portals.enable "--talk=org.freedesktop.portal.*"
+        ++ lib.optionals (cfg.inheritAppearance && !cfg.portals.enable) [
           "--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.*"
           "--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.SettingChanged"
         ];
@@ -853,7 +860,7 @@ let
             nix = if nixEnabled then 1 else 0;
             nixBuildLogs = if cfg.nixBuildLogs then 1 else 0;
             hostSessionBus = if cfg.hostSessionBus then 1 else 0;
-            portals = if cfg.portals then 1 else 0;
+            portals = if cfg.portals.enable then 1 else 0;
             inheritAppearance = if cfg.inheritAppearance then 1 else 0;
             extraSystemCalls = lib.concatStringsSep " " cfg.extraSystemCalls;
             resourceLimits = lib.concatStringsSep "\n" (
@@ -1151,9 +1158,35 @@ let
           description = "DNS search domains inside the sandbox.";
         };
         portals = lib.mkOption {
-          type = types.bool;
-          default = false;
-          description = "Allow desktop portals, including user-approved access to host files and screen capture.";
+          type = types.coercedTo types.bool (enable: { inherit enable; }) (
+            types.submodule {
+              options.fileChooser = lib.mkOption {
+                type = types.enum [
+                  "host"
+                  "guest"
+                  "ask"
+                ];
+                default = "host";
+                description = ''
+                  With portals enabled, use the host picker or try the guest's
+                  configured FileChooser backends first. In ask mode a dialog
+                  offers Guest, Host and Cancel. It remembers the last explicit
+                  choice for this instance's session. Guest and ask modes use the
+                  guest session bus even with hostSessionBus enabled. Failures
+                  are logged inside the guest at $XDG_STATE_HOME/nook/portals.log
+                  (normally ~/.local/state/nook/portals.log) before host fallback.
+                  Cancelling a dialog ends the request.
+                '';
+              };
+              options.enable = lib.mkOption {
+                type = types.bool;
+                default = false;
+                description = "Allow desktop portals, including user-approved access to host files and screen capture.";
+              };
+            }
+          );
+          default = { };
+          description = "Desktop portal settings.";
         };
         inheritAppearance = lib.mkOption {
           type = types.bool;
@@ -1302,6 +1335,11 @@ let
           readOnly = true;
           internal = true;
         };
+        _booleanPortals = lib.mkOption {
+          type = types.listOf types.raw;
+          readOnly = true;
+          internal = true;
+        };
         _profile = lib.mkOption {
           type = types.package;
           readOnly = true;
@@ -1346,6 +1384,13 @@ let
           plainWarnings "shell" "pkgs: pkgs.<shell>" (plainDefinitions "shell" (_: false))
           ++ plainWarnings "packages" "pkgs: [ ... ]" (plainDefinitions "packages" (value: value == [ ]))
         );
+        # Every sandbox sees the definitions it inherits from `defaults`, so
+        # the owner's configuration turns these into warnings, not the sandbox.
+        _booleanPortals = map (def: {
+          inherit name;
+          inherit (def) file;
+          value = lib.boolToString def.value;
+        }) (builtins.filter (def: builtins.isBool def.value) options.portals.definitionsWithLocations);
         _profile = profile;
         _container = container;
         _appData = appData;
@@ -1355,6 +1400,26 @@ let
       };
     };
   cfg = outer.sandboxes;
+  # One warning for each file and value, however many sandboxes it reaches.
+  booleanPortalWarnings =
+    lib.mapAttrsToList
+      (
+        _: definitions:
+        let
+          inherit (lib.head definitions) file value;
+          names = lib.unique (map (def: def.name) definitions);
+        in
+        "programs.nook: `portals = ${value};`${
+          lib.optionalString (file != "<unknown-file>") " in ${file}"
+        } is deprecated; write `portals.enable = ${value};` instead. Affected sandboxes: ${lib.concatStringsSep ", " names}."
+      )
+      (
+        # A module imported from a store path has a file with string context, which
+        # attribute names can't have.
+        lib.groupBy (def: builtins.unsafeDiscardStringContext "${def.file} ${def.value}") (
+          lib.concatMap (sandbox: sandbox._booleanPortals) (lib.attrValues cfg)
+        )
+      );
   guiNameFor =
     name: c:
     if c.guiName != null then
@@ -1596,7 +1661,7 @@ in
       '';
     })
     (lib.mkIf outer.enable {
-      warnings = lib.concatMap (sandbox: sandbox._warnings) (lib.attrValues cfg);
+      warnings = booleanPortalWarnings ++ lib.concatMap (sandbox: sandbox._warnings) (lib.attrValues cfg);
       assertions = lib.concatLists (
         lib.mapAttrsToList (
           name: sandbox:

@@ -5,6 +5,9 @@
 //! requests. libdbus owns and forwards Unix file descriptors; we never marshal
 //! the wire protocol or implement ancillary-data handling ourselves.
 
+mod backends;
+mod chooser;
+
 use crate::config::Result;
 use dbus::{
     Message, MessageType, Path, Signature,
@@ -269,17 +272,23 @@ pub fn bridge(address: &str, appearance_only: bool) -> Result<i32> {
         &["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'".into()],
     )?;
     let mut peers = HashMap::<String, Peer>::new();
+    let mut chooser = (!appearance_only && std::env::var_os("NOOK_GUEST_CHOOSER").is_some())
+        .then(chooser::Chooser::default);
     loop {
         local
             .read_write(Some(Duration::from_millis(20)))
             .map_err(|_| "private session bus disconnected")?;
         while let Some(call) = local.pop_message() {
             if call.msg_type() == MessageType::Signal
+                && call.sender().as_deref() == Some("org.freedesktop.DBus")
                 && call.member().as_deref() == Some("NameOwnerChanged")
             {
                 let (name, _, owner): (String, String, String) = call.read3()?;
                 if owner.is_empty() {
                     peers.remove(&name);
+                    if let Some(chooser) = &mut chooser {
+                        chooser.disconnect(&name);
+                    }
                 }
                 continue;
             }
@@ -314,6 +323,12 @@ pub fn bridge(address: &str, appearance_only: bool) -> Result<i32> {
                 .sender()
                 .ok_or("portal call has no sender")?
                 .to_string();
+            if let Some(chooser) = &mut chooser
+                && destination != DOCUMENTS
+                && chooser.handle(&local, &call, &sender, address)?
+            {
+                continue;
+            }
             if !peers.contains_key(&sender) {
                 match Peer::connect(address) {
                     Ok(peer) => {
@@ -351,6 +366,9 @@ pub fn bridge(address: &str, appearance_only: bool) -> Result<i32> {
                     peer.fail_pending(&local, &error.to_string())?;
                 }
             }
+        }
+        if let Some(chooser) = &mut chooser {
+            chooser.poll(&local);
         }
         let mut failed_peers = Vec::new();
         for (sender, peer) in &mut peers {

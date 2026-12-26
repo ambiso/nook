@@ -93,6 +93,28 @@
         }
         // {
           package = self.packages.${system}.nook;
+          portal-chooser = (pkgsFor system).callPackage ./portal-chooser { };
+          portal-routing =
+            let
+              pkgs = pkgsFor system;
+              python = pkgs.python3.withPackages (p: [
+                p.dbus-python
+                p.pygobject3
+              ]);
+            in
+            pkgs.runCommand "portal-routing"
+              {
+                nativeBuildInputs = [
+                  pkgs.dbus
+                  python
+                  self.packages.${system}.nook
+                ];
+              }
+              ''
+                python3 ${./tests/portal-routing.py} nk
+                python3 ${./tests/portal-routing.py} --ask nk
+                touch "$out"
+              '';
           module-identity = import ./tests/module-identity.nix {
             pkgs = pkgsFor system;
             inherit home-manager;

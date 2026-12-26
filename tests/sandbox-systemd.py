@@ -776,6 +776,11 @@ try:
         as_owner("grep -Fx eu.ambiso.sandbox.profile_direct.main ~/portal-appids")
     )
     cli("stop direct")
+    for profile in ("guest", "guestbus", "ask", "askbus"):
+        cli(
+            f"launch {profile} -- timeout 60 python3 {GUEST_CLIENT} {profile} {PORTAL_CLIENT}"
+        )
+        cli(f"stop {profile}")
     cli(
         "launch no-portals -- bash -ec 'test ! -e /run/host/portal-bus; test ! -e /run/host/doc; ! systemctl --user is-active --quiet sandbox-portals.service; ! dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'"
     )
@@ -1753,6 +1758,11 @@ for desktop_id, query in [
     cli("launch no-portals -- true")
     cli("stop no-portals")
     machine.fail("systemctl is-active --quiet sandbox-ualice-no-portals@main.service")
+    bridge_mode = """
+        pid=$(systemctl --user show sandbox-portals.service -p MainPID --value)
+        tr '\\0' '\\n' < "/proc/$pid/environ" | grep -x NOOK_GUEST_CHOOSER=1
+    """
+    inside(f"! ({bridge_mode})")
     assert "\t" in machine.succeed(f"cat {old_profile}/profile").split("activation\t", 1)[1]
     assert "\t" in machine.succeed(f"cat {old_profile}/profile").split("system\t", 1)[1]
     machine.succeed(f"{UPDATED_SYSTEM}/bin/switch-to-configuration test", timeout=120)
@@ -1802,6 +1812,8 @@ for desktop_id, query in [
     ).strip() == new_system
     assert inside("printf '%s' \"$NOOK_TEST_REVISION\"").strip() == "updated"
     assert inside("cat ~/reload-version").strip() == "updated"
+    # A changed file chooser reaches the running portal bridge.
+    inside(bridge_mode)
     inside("test ! -e ~/orphan-check && test ! -L ~/orphan-check")
     assert inside("hello").strip() == "Hello, world!"
     new_shell = next(
