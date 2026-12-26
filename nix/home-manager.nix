@@ -569,12 +569,13 @@ let
           --slice=app.slice --expand-environment=no -- "$@"
       '';
       # The entry script already handled --prefer-cwd with its usual fallback.
-      # Only a strict --cwd reaches this launcher as a nonempty directory.
+      # Only a strict --cwd reaches this launcher as a nonempty directory. The
+      # guest may export any name, and assigning to an exported variable changes
+      # it for the shell, so the directory stays in $1.
       resumeLauncher = pkgs.writeShellScript "nook-resume-${name}" ''
         set -u
-        directory=$1
-        if [[ -n $directory ]] && ! cd -- "$directory" 2>/dev/null; then
-          echo "nook: cannot resume in $directory: it does not exist or cannot be entered" >&2
+        if [[ -n $1 ]] && ! cd -- "$1" 2>/dev/null; then
+          echo "nook: cannot resume in $1: it does not exist or cannot be entered" >&2
           exit 1
         fi
         exec ${lib.getExe shellPackage}
@@ -590,40 +591,36 @@ let
       # use the host's proxied bus. The bus starts them in their own unit.
       # The launch runs inside its own scope either way, so whatever it
       # spawns outlives the entry command.
+      #
+      # As in the resume launcher, everything stays in the positional
+      # parameters: an assignment could change a variable of the guest's.
       desktopLauncher = pkgs.writeShellScript "nook-launch-desktop-${name}" ''
         set -eu
-        id=''${1-}
-        case "$id" in
+        case "''${1-}" in
           *.desktop) ;;
-          *) echo "nook: not a desktop entry ID: $id" >&2; exit 2 ;;
+          *) echo "nook: not a desktop entry ID: ''${1-}" >&2; exit 2 ;;
         esac
         # A single visible file name, as nk validates it; spaces are fine.
-        case "$id" in
+        case "$1" in
           .* | */* | *[[:cntrl:]]*)
-            echo "nook: invalid desktop entry ID: $id" >&2
+            echo "nook: invalid desktop entry ID: $1" >&2
             exit 2
             ;;
         esac
-        shift
-        entry=
-        IFS=:
-        for directory in "''${XDG_DATA_HOME:-$HOME/.local/share}" ''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
-          # The XDG specification ignores relative directories.
-          case "$directory" in
-            /*) ;;
-            *) continue ;;
-          esac
-          if [ -f "$directory/applications/$id" ]; then
-            entry=$directory/applications/$id
-            break
+        # $1 is the data directory to try, $2 the colon-separated rest, $3 the
+        # ID. The launch arguments follow.
+        set -- "''${XDG_DATA_HOME:-$HOME/.local/share}" \
+          "''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" "$@"
+        # The XDG specification ignores relative directories.
+        until [[ $1 == /* && -f $1/applications/$3 ]]; do
+          if [[ -z $2 ]]; then
+            echo "nook: no desktop entry $3" >&2
+            exit 1
           fi
+          set -- "''${2%%:*}" "''${2#*:}" "''${@:3}"
         done
-        unset IFS
-        if [ -z "$entry" ]; then
-          echo "nook: no desktop entry $id" >&2
-          exit 1
-        fi
-        exec ${applicationScope} ${desktopLaunch}/bin/nook-desktop-launch "$entry" "$@"
+        exec ${applicationScope} ${desktopLaunch}/bin/nook-desktop-launch \
+          "$1/applications/$3" "''${@:4}"
       '';
       # Launch a desktop entry file the way `gio launch` does, with three
       # differences. The entry is loaded once, and its own DBusActivatable

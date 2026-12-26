@@ -1528,6 +1528,28 @@ for desktop_id, query in [
         "nk resume -v1 resumable main --cwd /nonexistent",
         "cannot resume in /nonexistent",
     )
+    # The resumed shell and a launched application see the guest's own
+    # variables, whatever the launchers that start them do.
+    guest_variables = ["guest-directory", "guest-entry", "guest-id"]
+    resume_log = "/tmp/resume-variables.log"
+    keys = (
+        wait_in_log(resume_log, "]7577;")
+        + "; printf 'printenv directory entry id | paste -sd,; echo end-$((6*7))\\r'; "
+        + wait_in_log(resume_log, "end-42")
+        + "; printf 'exit\\r'"
+    )
+    command = "nk resume -v1 resumable main --cwd /etc"
+    assert resume_terminal(command, resume_log, keys) == 0
+    machine.succeed(f"grep -aqF {','.join(guest_variables)} {resume_log}")
+    write_entry = """
+        mkdir -p ~/.local/share/applications
+        printf '%s\\n' '[Desktop Entry]' Type=Application Name=Variables \\
+          'Exec=printenv directory entry id' \\
+          > ~/.local/share/applications/'Guest Variables.desktop'
+    """
+    cli("launch resumable -- bash -euc " + shlex.quote(textwrap.dedent(write_entry)))
+    variables = cli("launch-desktop resumable 'Guest Variables.desktop'").splitlines()
+    assert variables == guest_variables, variables
     # Only sandboxes with resume on, only versions this nk knows, and only the
     # v1 grammar.
     resume_fails(
