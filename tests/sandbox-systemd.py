@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import re
 import shlex
 import textwrap
@@ -1036,6 +1037,39 @@ for desktop_id, query in [
         )
     cli("stop plain-gui")
     cli("stop dbus-gui")
+
+    # Links reach the application as given, although GVfs rewrites those
+    # without "//" there. Files arrive as absolute paths.
+    links = [
+        "mailto:a@b.invalid?subject=x%20y",
+        "magnet:?xt=urn:btih:abc&dn=x",
+        "https://example.invalid/a?b=1&c=%20#d",
+    ]
+    files = ["/etc/a b", "file:///etc/a%20b", "a b"]
+    machine.succeed(as_owner(shlex.join(["link-gui", *links, *files])))
+    received = json.loads(
+        cli(
+            "launch link-gui -- bash -euc "
+            + shlex.quote(
+                """
+                for _ in $(seq 50); do
+                  test -e "$XDG_RUNTIME_DIR/link-gui" && break
+                  sleep 0.2
+                done
+                cat "$XDG_RUNTIME_DIR/link-gui"
+                """
+            )
+        )
+    )
+    expected = [
+        "mailto:///a@b.invalid",
+        *links,
+        "/etc/a b",
+        "/etc/a b",
+        "/home/alice/a b",
+    ]
+    assert received == expected, (received, expected)
+    cli("stop link-gui")
 
     with subtest("guest-created desktop entries become sanitized host launchers"):
         # The guest is untrusted: it tries to smuggle host-side behaviour through

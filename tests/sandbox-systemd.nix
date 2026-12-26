@@ -156,6 +156,26 @@ let
     Exec=plain-gui %U
     DESKTOP
   '';
+  # Records its arguments, and how GVfs writes a link in its environment.
+  linkGuiApp = pkgs.runCommand "sandbox-link-gui-test" { } ''
+    mkdir -p "$out/bin" "$out/share/applications"
+    ln -s ${pkgs.writeScript "link-gui" ''
+      #!${portalPython}/bin/python3
+      import json, os, sys
+      from gi.repository import Gio
+      record = os.environ["XDG_RUNTIME_DIR"] + "/link-gui"
+      gvfs = Gio.File.new_for_uri("mailto:a@b.invalid").get_uri()
+      with open(record + ".new", "w") as output:
+          json.dump([gvfs, *sys.argv[1:]], output)
+      os.rename(record + ".new", record)
+    ''} "$out/bin/link-gui"
+    cat > "$out/share/applications/org.example.LinkGui.desktop" <<'DESKTOP'
+    [Desktop Entry]
+    Type=Application
+    Name=Link GUI Check
+    Exec=link-gui %U
+    DESKTOP
+  '';
   image = pkgs.runCommand "sandbox-podman-test.tar" { nativeBuildInputs = [ pkgs.gnutar ]; } ''
     mkdir -p root/bin
     cp ${pkgs.bash}/bin/bash root/bin/sh
@@ -591,6 +611,18 @@ pkgs.testers.runNixOSTest {
         guiEntryPoint = "/bin/dbus-gui";
         desktopFile = "org.example.DbusGui.desktop";
         packages = [ dbusGuiApp ];
+      };
+      # GVfs only works in applications on the guest's own bus.
+      programs.nook.sandboxes.link-gui = {
+        persistent = false;
+        gpu = false;
+        audio = false;
+        network = false;
+        hostSessionBus = false;
+        guiEntryPoint = "/bin/link-gui";
+        desktopFile = "org.example.LinkGui.desktop";
+        packages = [ linkGuiApp ];
+        nixosModules = [ { services.gvfs.enable = true; } ];
       };
       programs.nook.sandboxes.no-portals = {
         hostSessionBus = true;

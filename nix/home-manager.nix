@@ -625,13 +625,14 @@ let
         fi
         exec ${applicationScope} ${desktopLaunch}/bin/nook-desktop-launch "$entry" "$@"
       '';
-      # Launch a desktop entry file the way `gio launch` does, with three
+      # Launch a desktop entry file the way `gio launch` does, with four
       # differences. The entry is loaded once, and its own DBusActivatable
       # value (GLib's parse and boolean) selects the guest's bus before any
       # bus is used, so Nook and GLib cannot disagree about it. The session
       # bus is flushed before exiting: GLib queues D-Bus activation and its
       # flush asynchronously, and `gio launch` can exit before either is
-      # sent. And arguments are only ever files or URIs, never options.
+      # sent. Arguments are only ever files or URIs, never options. And links
+      # reach the application as given.
       desktopLaunch =
         pkgs.runCommandCC "nook-desktop-launch"
           {
@@ -665,12 +666,21 @@ let
                 g_setenv("DBUS_SESSION_BUS_ADDRESS", address, TRUE);
                 g_free(address);
               }
-              GList *files = NULL;
-              for (int index = argc - 1; index >= 2; index--)
-                files = g_list_prepend(files, g_file_new_for_commandline_arg(argv[index]));
+              GList *uris = NULL;
+              for (int index = argc - 1; index >= 2; index--) {
+                const char *scheme = g_uri_peek_scheme(argv[index]);
+                if (scheme != NULL && !g_str_equal(scheme, "file")) {
+                  /* Not through a GFile: GVfs turns "mailto:a@b" into "mailto:///a@b". */
+                  uris = g_list_prepend(uris, g_strdup(argv[index]));
+                } else {
+                  GFile *file = g_file_new_for_commandline_arg(argv[index]);
+                  uris = g_list_prepend(uris, g_file_get_uri(file));
+                  g_object_unref(file);
+                }
+              }
               GAppLaunchContext *context = g_app_launch_context_new();
               GError *error = NULL;
-              gboolean launched = g_app_info_launch(G_APP_INFO(info), files, context, &error);
+              gboolean launched = g_app_info_launch_uris(G_APP_INFO(info), uris, context, &error);
               if (!launched) {
                 g_printerr("nook: cannot launch %s: %s\n", argv[1], error->message);
                 g_error_free(error);
@@ -680,7 +690,7 @@ let
                 g_dbus_connection_flush_sync(bus, NULL, NULL);
                 g_object_unref(bus);
               }
-              g_list_free_full(files, g_object_unref);
+              g_list_free_full(uris, g_free);
               g_object_unref(context);
               g_object_unref(info);
               return launched ? 0 : 1;
