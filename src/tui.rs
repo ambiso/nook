@@ -103,7 +103,9 @@ fn group_summary(entries: &[Choice], usage: &[Usage]) -> (Span<'static>, Usage) 
         .filter(|(entry, _)| entry.state.running)
         .map(|(_, sample)| sample);
     let running = active.clone().count();
-    let (dot, style) = if running > 0 {
+    let (dot, style) = if entries.iter().any(|entry| entry.state.stopping) {
+        ("◌", Style::new().fg(Color::Yellow))
+    } else if running > 0 {
         ("●", Style::new().fg(Color::Green))
     } else {
         ("○", Style::new().add_modifier(Modifier::DIM))
@@ -1222,6 +1224,24 @@ mod tests {
         assert_eq!(total.swap_bytes, None);
         assert_eq!(total.ram_bytes, None);
         assert_eq!(total.uptime_seconds, None);
+    }
+
+    #[test]
+    fn collapsed_status_shows_a_stopping_member_in_any_state() {
+        // A queued stop is still running; a deactivating unit is not.
+        for (running, status) in [(true, " ◌ 2/2 running"), (false, " ◌ 1/2 running")] {
+            let entries = [("main", true, false), ("n-a", running, true)].map(
+                |(instance, running, stopping)| Choice {
+                    profile: 0,
+                    instance: instance.into(),
+                    state: InstanceState { running, stopping },
+                },
+            );
+            assert_eq!(
+                group_summary(&entries, &[Usage::default(), Usage::default()]).0,
+                Span::styled(status, Style::new().fg(Color::Yellow))
+            );
+        }
     }
 
     #[test]
