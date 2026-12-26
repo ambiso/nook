@@ -186,9 +186,10 @@ def check():
         )
         if args.ask:
             expected_prompts += f"dev {action} {focus}\n"
-            if choice != "cancel":
+            if choice in ("guest", "host"):
                 focus = choice
-        side = "host" if title in ("fail", "exit") else choice
+        # Without a usable answer the request goes to the host.
+        side = "host" if title in ("fail", "exit") or choice == "broken" else choice
         if title == "hold":
             wait(lambda: path in dialogs)
         else:
@@ -236,6 +237,7 @@ def check():
         choose("explicit", choice="host")
         choose("dismiss", choice="cancel")
         choose("again")
+        choose("broken", choice="broken")
     # Both fall back to the host, which answers "fail" before its method reply
     # and leaves the bus with "exit" pending.
     choose("fail")
@@ -244,6 +246,7 @@ def check():
     assert (
         prefix + "missing" in log and prefix + "test" in log and "trying host" in log
     ), log
+    assert ("could not ask where to pick files" in log) == args.ask, log
 
 
 services = [
