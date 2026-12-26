@@ -391,7 +391,7 @@ inside the guest.
 
 ## Portals, D-Bus, and Nix
 
-`portals` defaults to false. When enabled, the host performs consent checks for
+`portals.enable` defaults to false. When enabled, the host performs consent checks for
 file selection and other portal requests. Selected host files are exported
 through the document portal under `/run/user/<uid>/doc`, despite the guest's
 separate home. Each instance sees its own grants. Main and named instances keep
@@ -404,11 +404,23 @@ portal sandbox metadata; real GUI processes keep their upstream desktop identity
 Bindfs presents selected documents with the guest's shifted ownership without
 requiring a host-wide FUSE `user_allow_other` setting.
 
-`hostSessionBus` defaults to true: applications then use a filtered host bus
+`hostSessionBus` defaults to true. In host chooser mode applications then use a filtered host bus
 connection directly. Systemd tools and Podman always use the private bus.
 `sessionBusPolicies` and `systemBusPolicies` grant additional named access using
 `see`, `talk`, or `own`; the system bus is otherwise not forwarded. Required
 portal rules are combined with extra application policies.
+
+With portals enabled and `portals.fileChooser = "guest";`, applications use
+the private bus in both configurations. The filtered host socket remains
+mounted when requested. The bridge owns Desktop and Documents and calls
+the guest FileChooser implementation directly on the private bus. It reads
+the first matching `portals.conf`, prefers the FileChooser entry over
+`default`, and resolves each name through its installed `.portal` file.
+Guest selections return guest URIs. The bridge keeps the caller's request
+path across attempts, forwards Close to the active picker and drops the
+request when the caller disconnects. Host fallback goes through the same
+filtered proxy and document grants as host mode. Other interfaces continue
+to use the host.
 
 `nix = true` exposes a broker backed by the host daemon. Adding
 `homeManagerModules` also enables it for activation, even with `nix = false`;
