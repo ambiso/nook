@@ -871,7 +871,7 @@ To migrate, change `portals` to `portals.enable` and keep the same value.
 
 `portals.fileChooser` defaults to `"host"`. To open and save files from
 the guest home, configure a picker inside the sandbox. For example, this
-tries Luciole first and GTK second. It assumes your guest package set provides `pkgs.luciole`. Substitute your Luciole package if needed.
+uses the GTK picker:
 
 ```nix
 portals = {
@@ -882,12 +882,15 @@ nixosModules = [
   ({ pkgs, ... }: {
     xdg.portal = {
       enable = true;
-      extraPortals = [ pkgs.luciole pkgs.xdg-desktop-portal-gtk ];
-      config.common."org.freedesktop.impl.portal.FileChooser" = [ "luciole" "gtk" ];
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      config.common."org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
     };
   })
 ];
 ```
+
+Nook tries the listed pickers in order. To prefer another one, such as
+Luciole, add its package to `extraPortals` and put its name before `"gtk"`.
 
 Guest mode uses the guest session bus for applications. If
 `hostSessionBus = true;`, the filtered host bus remains available at
