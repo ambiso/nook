@@ -1098,7 +1098,8 @@ fn stop_all(profiles: &[Profile], profile: Option<&str>) -> Result<i32> {
 
 fn run_selector(profiles: &[Profile], stay: bool) -> Result<i32> {
     let mut previous = None;
-    while let Some(choice) = tui::select(profiles, previous.as_ref())? {
+    let mut collapsed = vec![false; profiles.len()];
+    while let Some(choice) = tui::select(profiles, previous.as_ref(), &mut collapsed)? {
         let profile = &profiles[choice.profile];
         let result = launch(
             profile,

@@ -472,6 +472,16 @@ fn fold_rows(rows: &mut Vec<VisibleRow<'_>>, entries: &[Choice], collapsed: &[bo
     });
 }
 
+/// The row of an entry without a search, or its group's row if collapsed.
+fn folded_row(entries: &[Choice], index: usize, collapsed: &[bool]) -> usize {
+    // Every group starts with its main instance, which is always visible.
+    entries[..=index]
+        .iter()
+        .filter(|entry| entry.instance == "main" || !collapsed[entry.profile])
+        .count()
+        - 1
+}
+
 fn fold_key(key: KeyCode, entries: &[Choice], profile: usize, collapsed: &mut [bool]) -> usize {
     match key {
         KeyCode::Left => collapsed[profile] = true,
@@ -547,8 +557,13 @@ impl NamePrompt {
     }
 }
 
-/// Reopen on the previous instance if it still exists.
-pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<Choice>> {
+/// Reopen on the previous instance, or its collapsed group, if it still exists.
+/// `collapsed` has one entry per profile and is updated for the next visit.
+pub fn select(
+    profiles: &[Profile],
+    previous: Option<&Choice>,
+    collapsed: &mut [bool],
+) -> Result<Option<Choice>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("use nk list, or nk launch PROFILE [--ephemeral] [-- COMMAND ...]".into());
     }
@@ -565,14 +580,13 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
             .collect();
         let mut monitor = UsageMonitor::default();
         let (mut entries, mut usage, mut directories) = refresh(profiles, &mut monitor)?;
-        // With no initial search, the rows follow catalog order.
         let first = previous
             .and_then(|last| {
                 entries.iter().position(|entry| {
                     entry.profile == last.profile && entry.instance == last.instance
                 })
             })
-            .unwrap_or(0);
+            .map_or(0, |index| folded_row(&entries, index, collapsed));
         let mut selection = ListState::default().with_selected(Some(first));
         let mut refreshed = Instant::now();
         let mut prompt: Option<NamePrompt> = None;
@@ -581,7 +595,6 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
         let mut status: Option<String> = None;
         let mut query = String::new();
         let mut search_draft: Option<String> = None;
-        let mut collapsed = vec![false; profiles.len()];
         loop {
             if entries.is_empty() {
                 return Err("no sandbox profiles are configured".into());
@@ -592,7 +605,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
             let active_query = search_draft.as_deref().unwrap_or(&query);
             let mut visible = visible_rows(&entries, profiles, active_query);
             if active_query.is_empty() {
-                fold_rows(&mut visible, &entries, &collapsed);
+                fold_rows(&mut visible, &entries, collapsed);
             }
             // Context rows show where a match lives but never receive launch or stop actions.
             let selectable: Vec<_> = visible
@@ -926,7 +939,7 @@ pub fn select(profiles: &[Profile], previous: Option<&Choice>) -> Result<Option<
                                 key.code,
                                 &entries,
                                 choice.profile,
-                                &mut collapsed,
+                                collapsed,
                             )));
                         }
                     }
@@ -1147,6 +1160,32 @@ mod tests {
         assert_eq!(collapsed, [true, true]);
         assert_eq!(fold_key(KeyCode::Char(' '), &entries, 1, &mut collapsed), 2);
         assert_eq!(collapsed, [false, false]);
+    }
+
+    #[test]
+    fn a_previous_instance_maps_to_its_row_or_collapsed_group() {
+        let entries = [
+            (0, "main"),
+            (0, "n-a"),
+            (1, "main"),
+            (1, "n-b"),
+            (2, "main"),
+        ]
+        .map(|(profile, instance)| Choice {
+            profile,
+            instance: instance.into(),
+            state: InstanceState::default(),
+        });
+        for (collapsed, rows) in [
+            ([false, false, false], [0, 1, 2, 3, 4]),
+            ([true, false, false], [0, 0, 1, 2, 3]),
+            ([true, true, true], [0, 0, 1, 1, 2]),
+        ] {
+            assert_eq!(
+                [0, 1, 2, 3, 4].map(|index| folded_row(&entries, index, &collapsed)),
+                rows
+            );
+        }
     }
 
     #[test]

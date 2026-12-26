@@ -617,6 +617,9 @@ for context and the cursor moves among the matches.
 **←** collapses the selected profile, even from a child, and **→** expands it. **Space** collapses
 all profiles if any children are visible, otherwise it expands them all.
 Search temporarily shows matching children and disables folding until cleared.
+With `nk --stay`, groups stay collapsed when you return to the selector, until
+`nk` exits. If the instance you left is in a collapsed group, the group is
+selected.
 
 A collapsed group counts the main instance and its children. **● 2/5 running**
 means two of five are running. **◌** replaces the dot while any instance in the
@@ -640,7 +643,7 @@ Enter: back to Nook · q, Esc, Ctrl+C or Ctrl+D: quit
 ```
 
 **Enter** reopens the selector on the same instance, or on the first row if
-that instance is gone, with all groups expanded. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
+that instance is gone. **q**, **Esc**, **Ctrl+C** and **Ctrl+D** exit `nk`
 with status 0. To enable this behavior by default, set `programs.nook.stay = true`
 in Home Manager or export `NOOK_STAY=1`. Use `nk --no-stay` to turn it off for
 one run. These settings only affect the interactive selector.

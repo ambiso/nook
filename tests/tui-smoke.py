@@ -321,6 +321,34 @@ def main():
             hint = stay_text.index("Enter: back to Nook", left)
             reopened = stay_text[hint + len("Enter: back to Nook") :]
             assert "\x1b[?1049h" in reopened and "Nook" in reopened, reopened
+            # Groups stay collapsed on return. The child launched through search
+            # is hidden, so its group is selected: Enter expands it, s stops main.
+            fold_output = bytearray()
+            stopped.unlink(missing_ok=True)
+            assert (
+                select_instance(
+                    binary,
+                    profiles,
+                    environment,
+                    [
+                        ("Nook", b" "),
+                        ("Enter/s: expand", f"/{names[1]} n-saved\r\r".encode()),
+                        (query, normal_screen),
+                        ("back to Nook", b"\r\rsq"),
+                    ],
+                    fold_output,
+                    ["--stay"],
+                )
+                == 0
+            )
+            fold_text = fold_output.decode(errors="replace")
+            reopened = fold_text[fold_text.rindex("\x1b[?1049h") :]
+            assert all(f"▸ {name}" in reopened for name in names), reopened
+            assert json.loads(started.read_text())[0].endswith("@n-saved.service")
+            assert [json.loads(line) for line in stopped.read_text().splitlines()] == [
+                ["--no-block", f"sandbox-{owner_key()}-{names[1]}@main.service"]
+            ]
+            stopped.unlink()
             # Answered with DA1 only, as zellij does, nk leaves the alternate
             # screen with 1049, which zellij needs after a crashed program.
             unknown_output = bytearray()
