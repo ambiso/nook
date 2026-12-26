@@ -561,6 +561,9 @@ pkgs.testers.runNixOSTest {
       };
       programs.nook.sandboxes.fallback = {
         persistent = false;
+        # Shows the host's os-release as nspawn does; the other sandboxes
+        # check that it is hidden by default.
+        hostOsRelease = true;
         gpu = false;
         audio = false;
         network = false;

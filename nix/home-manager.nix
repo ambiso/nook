@@ -873,6 +873,10 @@ let
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
           }
+          // lib.optionalAttrs cfg.hostOsRelease {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            hostOsRelease = 1;
+          }
           // lib.optionalAttrs (outer.landlock == "required") {
             # Only then: the default keeps every manifest unchanged.
             landlock = "required";
@@ -1159,6 +1163,20 @@ let
           type = types.bool;
           default = true;
           description = "Read host appearance settings and follow changes through the Settings portal. This does not enable file selection, screen capture, or other desktop portals.";
+        };
+        hostOsRelease = lib.mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Show the host's os-release to the guest, as systemd-nspawn does by
+            default: the host's `/etc/os-release` at `/run/host/os-release`,
+            and its `ID`, `VERSION_ID`, `BUILD_ID` and `VARIANT_ID` as
+            `container_host_*` variables in the environment of the guest's
+            init. Off, the guest sees an empty file and empty variables.
+            Turn it on only for software that needs to know the host's
+            distribution and release. Changing it takes effect when a running
+            instance restarts.
+          '';
         };
         directoryCompletion = lib.mkOption {
           type = types.bool;

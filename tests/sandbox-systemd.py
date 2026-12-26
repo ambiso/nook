@@ -833,9 +833,107 @@ try:
         "--service-type=exec /run/current-system/sw/bin/bash -lc "
         + shlex.quote(
             'test "$(id -u)" = 0; test -z "${NOOK_TEST_HOME_ENV:-}"; '
-            'test -z "${DBUS_SESSION_BUS_ADDRESS:-}"; test -n "$NOOK_TEST_NIXOS_ENV"'
+            'test -z "${DBUS_SESSION_BUS_ADDRESS:-}"; test -n "$NOOK_TEST_NIXOS_ENV"; '
+            'test -z "${NOOK_NSPAWN_MOUNTS:-}"'
         )
     )
+    # Only nspawn's own mounts are left to the namespace teardown, also after
+    # a reload of the guest's system manager (as a live switch does). A mount
+    # the guest makes itself keeps its orderly unmount at stop.
+    machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/bash -elc "
+        + shlex.quote(
+            "mkdir -p /run/guestmount; mount -t tmpfs guestmount /run/guestmount; "
+            "systemctl daemon-reload; "
+            "default() { systemctl show \"$1\" -p DefaultDependencies --value; }; "
+            'test "$(default run-guestmount.mount)" = yes; '
+            'test "$(default shared.mount)" = no; '
+            'test "$(default tmp.mount)" = no; '
+            "umount /run/guestmount"
+        )
+    )
+    # nspawn puts the host's os-release fields into the environment of the
+    # guest's PID 1 as container_host_*; every one of them, including any a
+    # later nspawn adds, must be empty.
+    guest_init_environment = machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        f"--service-type=exec {COREUTILS}/bin/cat /proc/1/environ"
+    )
+    guest_init_variables = {
+        name: value
+        for name, _, value in (
+            entry.partition("=") for entry in guest_init_environment.split("\0")
+        )
+    }
+    host_release = {
+        name: value
+        for name, value in guest_init_variables.items()
+        if name.startswith("container_host_")
+    }
+    assert {
+        "container_host_id",
+        "container_host_version_id",
+        "container_host_build_id",
+        "container_host_variant_id",
+    } <= host_release.keys(), guest_init_environment
+    assert all(value == "" for value in host_release.values()), host_release
+    # nspawn also binds the host's os-release to /run/host/os-release; an
+    # empty file covers it, and the guest can't unmount that.
+    machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/bash -elc "
+        + shlex.quote(
+            "test -f /run/host/os-release; test ! -s /run/host/os-release; "
+            "if umount /run/host/os-release; then exit 1; fi; "
+            "test ! -s /run/host/os-release"
+        )
+    )
+    # The bind is listed for the guest's generator like every other one. The
+    # guest's systemd ignores all mounts under /run/host (mount_point_ignore()
+    # in src/shared/mount-setup.c), so it has no active unit for this one and
+    # never tries to unmount it.
+    nspawn_mounts = guest_init_variables["NOOK_NSPAWN_MOUNTS"].split(":")
+    assert "/run/host/os-release" in nspawn_mounts, guest_init_environment
+    os_release_unit = machine.succeed(
+        f"systemd-run --machine={check_machine} --quiet --wait --pipe "
+        "--service-type=exec /run/current-system/sw/bin/systemctl show "
+        "'run-host-os\\x2drelease.mount' -p LoadState -p ActiveState"
+    )
+    assert "ActiveState=inactive" in os_release_unit.splitlines(), os_release_unit
+    # With hostOsRelease, the guest sees the host's os-release, as nspawn
+    # shows it: the file unchanged, and its four ID fields in the variables.
+    cli("launch fallback -- true")
+    fallback_machine = boot_machine("sandbox-ualice-fallback@main.service")
+
+    def in_fallback(command):
+        return machine.succeed(
+            f"systemd-run --machine={fallback_machine} --quiet --wait --pipe "
+            f"--service-type=exec {command}"
+        )
+
+    assert in_fallback(f"{COREUTILS}/bin/cat /run/host/os-release") == machine.succeed(
+        "cat /etc/os-release"
+    )
+    shown = {
+        name: value
+        for name, _, value in (
+            entry.partition("=")
+            for entry in in_fallback(f"{COREUTILS}/bin/cat /proc/1/environ").split("\0")
+        )
+        if name.startswith("container_host_")
+    }
+    # nspawn reads os-release as an environment file: quotes are removed.
+    host_fields = {
+        f"container_host_{name.lower()}": shlex.split(value)[0] if value else ""
+        for name, _, value in (
+            line.partition("=")
+            for line in machine.succeed("cat /etc/os-release").splitlines()
+        )
+        if name in ("ID", "VERSION_ID", "BUILD_ID", "VARIANT_ID")
+    }
+    assert host_fields and shown == host_fields, (shown, host_fields)
+    cli("stop fallback")
     machine.succeed("systemctl is-active --quiet sandbox-ualice-check@main.service")
 
     # Machined is socket-activated. Starting another sandbox after both units
@@ -1824,3 +1922,11 @@ for desktop_id, query in [
 except Exception:
     machine.execute("journalctl -b --no-pager -u sandbox-ualice-check@main.service")
     raise
+
+with subtest("sandbox shutdown leaves nspawn's mounts to the namespace teardown"):
+    # Every sandbox above has stopped at least once. The guest can't unmount
+    # the locked binds and tmpfs mounts nspawn made, so it must not try.
+    failed = machine.succeed(
+        "journalctl -b --no-pager | grep -F 'Failed unmounting' || true"
+    )
+    assert failed == "", failed
