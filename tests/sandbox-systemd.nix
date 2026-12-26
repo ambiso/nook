@@ -200,6 +200,7 @@ let
     Name=org.example.Activated
     Exec=${activated} org.example.Activated
     SERVICE
+    ln -s ${activated} "$out/bin/activated"
     for name in Activated NoService; do
       cat > "$out/share/applications/org.example.$name.desktop" <<DESKTOP
     [Desktop Entry]

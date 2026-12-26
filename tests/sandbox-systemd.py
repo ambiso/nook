@@ -1105,12 +1105,29 @@ for desktop_id, query in [
             )
             received = [json.loads(line) for line in output.splitlines()]
             assert received == calls, (profile, received, calls)
-    # A failed activation is an error, not silence.
+    # A failed activation is an error, not silence. Without a service, an
+    # application gets its link only if it is already running.
     for profile in ["link-gui", "dbus-daemon"]:
-        status, output = machine.execute(
-            as_owner(f"nk launch-desktop {profile} org.example.NoService.desktop 2>&1")
-        )
+        activate = f"nk launch-desktop {profile} org.example.NoService.desktop"
+        status, output = machine.execute(as_owner(f"{activate} 2>&1"))
         assert status == 1 and "nook: cannot launch" in output, (status, output)
+        cli(
+            f"launch {profile} -- bash -euc "
+            + shlex.quote(
+                """
+                systemd-run --user --quiet "$(command -v activated)" org.example.NoService
+                for _ in $(seq 50); do
+                  busctl --user status org.example.NoService > /dev/null 2>&1 && break
+                  sleep 0.2
+                done
+                """
+            )
+        )
+        machine.succeed(as_owner(f"{activate} -- mailto:a@b.invalid"))
+        output = cli(
+            f"launch {profile} -- bash -c 'cat $XDG_RUNTIME_DIR/org.example.NoService.calls'"
+        )
+        assert json.loads(output) == ["Open", "mailto:a@b.invalid"], (profile, output)
         cli(f"stop {profile}")
 
     with subtest("guest-created desktop entries become sanitized host launchers"):

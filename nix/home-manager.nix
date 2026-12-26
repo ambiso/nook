@@ -629,11 +629,11 @@ let
       # differences. The entry is loaded once, and its own DBusActivatable
       # value (GLib's parse and boolean) selects the guest's bus before any
       # bus is used, so Nook and GLib cannot disagree about it. D-Bus
-      # activation is waited for, until GLib gives up on an answer:
-      # `gio launch` can exit before it is sent, and dbus-daemon drops the
-      # files and links if their sender exits while the application starts.
-      # Arguments are only ever files or URIs, never options. And links
-      # reach the application as given.
+      # activation is waited for, at most 60 seconds for the start and GLib's
+      # 25 for the answer: `gio launch` can exit before it is sent, and
+      # dbus-daemon drops the files and links if their sender exits while the
+      # application starts. Arguments are only ever files or URIs, never
+      # options. And links reach the application as given.
       desktopLaunch =
         pkgs.runCommandCC "nook-desktop-launch"
           {
@@ -649,6 +649,33 @@ let
 
             static void launched(GObject *info, GAsyncResult *result, gpointer data) {
               *(GAsyncResult **) data = g_object_ref(result);
+            }
+
+            /* Start an activatable application without its files and links, as GLib
+               gives it only 25 seconds with them. */
+            static void start(GDesktopAppInfo *info, const char *path, GError **error) {
+              if (!g_desktop_app_info_get_boolean(info, G_KEY_FILE_DESKTOP_KEY_DBUS_ACTIVATABLE))
+                return;
+              char *name = g_path_get_basename(path);
+              char *suffix = g_strrstr(name, ".desktop");
+              if (suffix != NULL)
+                *suffix = 0;
+              GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+              /* GLib runs the Exec line for other names. */
+              if (bus != NULL && g_dbus_is_name(name) && !g_dbus_is_unique_name(name)) {
+                GVariant *reply = g_dbus_connection_call_sync(
+                    bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                    "StartServiceByName", g_variant_new("(su)", name, 0), NULL,
+                    G_DBUS_CALL_FLAGS_NONE, 60 * 1000, NULL, error);
+                g_clear_pointer(&reply, g_variant_unref);
+                /* It may run already without a service file. The launch will tell. */
+                if (g_error_matches(*error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN))
+                  g_clear_error(error);
+                if (*error != NULL)
+                  g_dbus_error_strip_remote_error(*error);
+              }
+              g_clear_object(&bus);
+              g_free(name);
             }
 
             int main(int argc, char **argv) {
@@ -683,18 +710,30 @@ let
                   g_object_unref(file);
                 }
               }
-              GAppLaunchContext *context = g_app_launch_context_new();
-              GAsyncResult *result = NULL;
-              g_app_info_launch_uris_async(G_APP_INFO(info), uris, context, NULL, launched, &result);
-              while (result == NULL)
-                g_main_context_iteration(NULL, TRUE);
               GError *error = NULL;
-              gboolean success = g_app_info_launch_uris_finish(G_APP_INFO(info), result, &error);
+              start(info, argv[1], &error);
+              /* It may still start: dbus-broker keeps the files and links for it. */
+              gboolean starting = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
+              if (starting)
+                g_clear_error(&error);
+              GAppLaunchContext *context = g_app_launch_context_new();
+              if (error == NULL) {
+                GAsyncResult *result = NULL;
+                g_app_info_launch_uris_async(G_APP_INFO(info), uris, context, NULL, launched, &result);
+                while (result == NULL)
+                  g_main_context_iteration(NULL, TRUE);
+                g_app_info_launch_uris_finish(G_APP_INFO(info), result, &error);
+                g_object_unref(result);
+              }
+              if (!starting && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT)) {
+                g_printerr("nook: %s is running but has not answered yet\n", argv[1]);
+                g_clear_error(&error);
+              }
+              gboolean success = error == NULL;
               if (!success) {
                 g_printerr("nook: cannot launch %s: %s\n", argv[1], error->message);
                 g_error_free(error);
               }
-              g_object_unref(result);
               g_list_free_full(uris, g_free);
               g_object_unref(context);
               g_object_unref(info);
