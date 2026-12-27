@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import re
 import shlex
 import textwrap
@@ -1036,6 +1037,98 @@ for desktop_id, query in [
         )
     cli("stop plain-gui")
     cli("stop dbus-gui")
+
+    # Links reach the application as given, although GVfs rewrites those
+    # without "//" there. Files arrive as absolute paths.
+    links = [
+        "mailto:a@b.invalid?subject=x%20y",
+        "magnet:?xt=urn:btih:abc&dn=x",
+        "https://example.invalid/a?b=1&c=%20#d",
+    ]
+    files = ["/etc/a b", "file:///etc/a%20b", "a b"]
+    machine.succeed(as_owner(shlex.join(["link-gui", *links, *files])))
+    received = json.loads(
+        cli(
+            "launch link-gui -- bash -euc "
+            + shlex.quote(
+                """
+                for _ in $(seq 50); do
+                  test -e "$XDG_RUNTIME_DIR/link-gui" && break
+                  sleep 0.2
+                done
+                cat "$XDG_RUNTIME_DIR/link-gui"
+                """
+            )
+        )
+    )
+    expected = [
+        "mailto:///a@b.invalid",
+        *links,
+        "/etc/a b",
+        "/etc/a b",
+        "/home/alice/a b",
+    ]
+    assert received == expected, (received, expected)
+
+    # An activated application gets its files and links on either bus, also
+    # while it is still starting: dbus-daemon drops them once their sender is
+    # gone. Then it is running, and is activated again without arguments.
+    for profile, service in [
+        ("link-gui", "dbus-broker.service"),
+        ("dbus-daemon", "dbus.service"),
+    ]:
+        activate = f"nk launch-desktop {profile} org.example.Activated.desktop"
+        cli(
+            f"launch {profile} -- bash -c 'test $(systemctl --user show -P Id dbus.service) = {service}'"
+        )
+        opened = [*links, *["file:///etc/a%20b"] * 2, "file:///home/alice/a%20b"]
+        calls = []
+        for arguments, call in [
+            (["--", *links, *files], ["Open", *opened]),
+            ([], ["Activate"]),
+            (["--", "mailto:c@d.invalid"], ["Open", "mailto:c@d.invalid"]),
+        ]:
+            machine.succeed(as_owner(shlex.join([*activate.split(), *arguments])))
+            calls.append(call)
+            output = cli(
+                f"launch {profile} -- bash -euc "
+                + shlex.quote(
+                    f"""
+                    record="$XDG_RUNTIME_DIR/org.example.Activated.calls"
+                    for _ in $(seq 50); do
+                      test "$(cat "$record" 2>/dev/null | wc -l)" -ge {len(calls)} && break
+                      sleep 0.2
+                    done
+                    cat "$record" || true
+                    """
+                )
+            )
+            received = [json.loads(line) for line in output.splitlines()]
+            assert received == calls, (profile, received, calls)
+    # A failed activation is an error, not silence. Without a service, an
+    # application gets its link only if it is already running.
+    for profile in ["link-gui", "dbus-daemon"]:
+        activate = f"nk launch-desktop {profile} org.example.NoService.desktop"
+        status, output = machine.execute(as_owner(f"{activate} 2>&1"))
+        assert status == 1 and "nook: cannot launch" in output, (status, output)
+        cli(
+            f"launch {profile} -- bash -euc "
+            + shlex.quote(
+                """
+                systemd-run --user --quiet "$(command -v activated)" org.example.NoService
+                for _ in $(seq 50); do
+                  busctl --user status org.example.NoService > /dev/null 2>&1 && break
+                  sleep 0.2
+                done
+                """
+            )
+        )
+        machine.succeed(as_owner(f"{activate} -- mailto:a@b.invalid"))
+        output = cli(
+            f"launch {profile} -- bash -c 'cat $XDG_RUNTIME_DIR/org.example.NoService.calls'"
+        )
+        assert json.loads(output) == ["Open", "mailto:a@b.invalid"], (profile, output)
+        cli(f"stop {profile}")
 
     with subtest("guest-created desktop entries become sanitized host launchers"):
         # The guest is untrusted: it tries to smuggle host-side behaviour through
