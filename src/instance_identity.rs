@@ -113,6 +113,12 @@ fn read(path: &Path) -> io::Result<String> {
         .read(true)
         .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
         .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
     let mut contents = String::new();
     file.take(MAX_LENGTH).read_to_string(&mut contents)?;
     Ok(contents)
@@ -304,6 +310,15 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        assert!(load().is_err());
+
+        // Keep the data queued after the writer closes.
+        let _reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+            .open(&path)
+            .unwrap();
+        fs::write(&path, "0123456789abcdef0123456789abcdef\n").unwrap();
         assert!(load().is_err());
     }
 }
