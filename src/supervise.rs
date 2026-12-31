@@ -4,6 +4,7 @@ use crate::{
     },
     device_rules::{Access, Rules},
     directory_completion, host_paths,
+    instance_identity::InstanceIdentity,
 };
 use std::{
     env,
@@ -1516,6 +1517,20 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
         "--timezone=off".into(),
         "--resolv-conf=off".into(),
     ];
+    // Ephemeral instances get a random MAC address and machine ID from pasta
+    // and nspawn at every start.
+    let identity = if persistent_home.is_some() {
+        let state = Path::new(profile.get("state")?);
+        Some(as_user(profile, || {
+            InstanceIdentity::load_or_create(state, instance)
+        })?)
+    } else {
+        None
+    };
+    if let Some(identity) = &identity {
+        // nspawn uses this because the image's /etc/machine-id is empty.
+        nspawn_arguments.push(format!("--uuid={}", identity.machine_id));
+    }
     let namespace = netns(profile, &mut helpers)?;
     nspawn_arguments.push(format!("--network-namespace-path={}", namespace.display()));
     let mut system_call_filter = profile.get("extraSystemCalls")?.to_owned();
@@ -1555,8 +1570,13 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
                     .join("user"),
             )
             .arg("--netns")
-            .arg(&namespace)
-            .args(&profile.pasta);
+            .arg(&namespace);
+        if let Some(identity) = &identity {
+            // Before the profile's arguments: pasta uses the last address, so
+            // a profile can set its own.
+            pasta.args(["--ns-mac-addr", &identity.mac_address]);
+        }
+        pasta.args(&profile.pasta);
         helpers.children.push(pasta.spawn()?);
     }
     let mut mounts = resolve_managed_mounts(
