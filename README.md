@@ -727,6 +727,22 @@ installed profile's state. Set a profile's `stateDirectory` to an absolute path 
 Relative values remain supported under the home directory. Ephemeral homes live
 on the host's `/run` tmpfs. Running `nk-dev` from inside dev's backing home opens
 the corresponding guest directory; host symlink aliases work too.
+A persistent instance also keeps its MAC address and `/etc/machine-id` across
+restarts, in the files `mac-address` and `machine-id` next to its `home`. Delete
+a file while the instance is stopped to get a new random value at the next start,
+for example after copying an instance's directory. Ephemeral instances get new
+values at every start.
+
+To keep the same values after a reinstall or on another host, set
+`deviceIdentity` to any text. Nook then derives both from it and the names of the
+sandbox and the instance, so each instance still gets its own:
+
+```nix
+programs.nook.sandboxes.dev.deviceIdentity = "laptop";
+```
+
+This is not a secret: guests can read it in the Nix store.
+
 See [the migration guide](docs/migration-xdg-state.md) before changing existing
 profiles from their previous `~/.sandbox` paths.
 GUI entry points also appear in desktop application search.

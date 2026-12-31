@@ -4,6 +4,7 @@ import re
 import shlex
 import textwrap
 import time
+import uuid
 from datetime import timedelta
 
 machine.start()
@@ -131,6 +132,41 @@ def cli(args):
 def inside(script, options=""):
     command = " -- bash -euc " + shlex.quote(textwrap.dedent(script))
     return cli("launch check " + options + command)
+
+
+def identity(options="", sandbox="check"):
+    """The guest's machine ID and the MAC address of its one network interface."""
+    launch = f"launch {sandbox} {options} -- "
+    machine_id = cli(launch + "cat /etc/machine-id").strip()
+    script = """
+import fcntl, socket, struct
+
+with socket.socket() as query:
+    for _, name in socket.if_nameindex():
+        request = struct.pack("256s", name.encode())
+        address = fcntl.ioctl(query, 0x8927, request)[18:24]  # SIOCGIFHWADDR
+        if any(address):
+            print(address.hex(":"))
+"""
+    (mac_address,) = cli(f"{launch}python3 -c {shlex.quote(script)}").split()
+    return machine_id, mac_address
+
+
+def saved_identity(instance):
+    """The same values as kept on the host, readable by their owner only."""
+    directory = f"/home/alice/.sandbox/check/instances/{instance}"
+    files = f"{directory}/machine-id {directory}/mac-address"
+    assert machine.succeed(f"stat -c '%U %a' {files}").splitlines() == ["alice 600"] * 2
+    return tuple(machine.succeed(f"cat {files}").split())
+
+
+def derived_machine_id(*inputs):
+    """What InstanceIdentity::derive makes of a deviceIdentity."""
+    parts = [part.encode() for part in ("nook machine-id", *inputs)]
+    framed = b"".join(len(part).to_bytes(8, "big") + part for part in parts)
+    return str(uuid.UUID(bytes=hashlib.sha256(framed).digest()[:16], version=4)).replace(
+        "-", ""
+    )
 
 
 def screen(output, rows=24, columns=100):
@@ -572,8 +608,11 @@ try:
     """)
     session = completion_session(socket, ["/etc"])
     assert session.startswith("0|") and "|nixos|" in session, session
-    # Starting another instance must not reuse this one's machine identity.
-    first_machine_id = inside("cat /etc/machine-id").strip()
+    # A persistent instance keeps its machine ID and MAC address.
+    main_identity = identity()
+    assert saved_identity("main") == main_identity
+    cli("stop check")
+    assert identity() == main_identity
     inside("""
         test $(stat -c %u ~/SharedStorage) = 1000
         test $(stat -c %g ~/SharedStorage) = 100
@@ -775,6 +814,14 @@ try:
     machine.succeed(
         as_owner("grep -Fx eu.ambiso.sandbox.profile_direct.main ~/portal-appids")
     )
+    # A profile's deviceIdentity decides the machine ID, and nothing is saved.
+    # Its own MAC address replaces the derived one.
+    assert identity(sandbox="direct") == (
+        derived_machine_id("test device", "direct", "main"),
+        "02:00:00:00:00:01",
+    )
+    direct = "/home/alice/.local/state/nook/direct/instances/main"
+    machine.succeed(f"test ! -e {direct}/machine-id; test ! -e {direct}/mac-address")
     cli("stop direct")
     cli(
         "launch no-portals -- bash -ec 'test ! -e /run/host/portal-bus; test ! -e /run/host/doc; ! systemctl --user is-active --quiet sandbox-portals.service; ! dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'"
@@ -1591,9 +1638,10 @@ for desktop_id, query in [
     inside("test ! -e ~/build/named-output; test ! -e ~/.cache/sccache/named-cache")
     assert inside("uname -n", "--name review").strip() == "check-review"
     inside("getent hosts check-review", "--name review")
-    assert (
-        inside("cat /etc/machine-id", "--instance n-review").strip() != first_machine_id
-    )
+    # Starting another instance must not reuse main's identity.
+    review_identity = identity("--instance n-review")
+    assert saved_identity("n-review") == review_identity
+    assert all(a != b for a, b in zip(review_identity, main_identity, strict=True))
     inside("test ! -e " + shlex.quote(selected_document), "--instance n-review")
     cli("stop check --instance n-review")
     assert "check\tn-review\tstopped" in cli("list")
@@ -1610,6 +1658,7 @@ for desktop_id, query in [
     """,
         "--instance n-review",
     )
+    assert identity("--instance n-review") == review_identity
     cli("stop check --instance n-review")
     inside("grep -Fx main-volume /volumes/instance/marker")
     inside(
@@ -1649,8 +1698,11 @@ for desktop_id, query in [
     """,
         "--instance " + ephemeral,
     )
+    ephemeral_identity = identity("--instance " + ephemeral)
+    assert not set(ephemeral_identity) & {*main_identity, *review_identity}
     cli("stop check --instance " + ephemeral)
     machine.fail("test -e /run/nook-ualice-check-" + ephemeral)
+    machine.fail(f"test -e /home/alice/.sandbox/check/instances/{ephemeral}")
     inside(
         """
         test ! -e ~/temporary

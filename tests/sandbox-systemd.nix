@@ -541,6 +541,11 @@ pkgs.testers.runNixOSTest {
         hostSessionBus = true;
         gpu = false;
         audio = false;
+        deviceIdentity = "test device";
+        networkArgs = [
+          "--ns-mac-addr"
+          "02:00:00:00:00:01"
+        ];
         packages = [ portalPython ];
       };
       # A guest module exports NOOK_ENTRY_DIRECTORY itself, and entry_directory
