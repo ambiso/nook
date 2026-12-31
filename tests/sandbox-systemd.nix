@@ -541,6 +541,7 @@ pkgs.testers.runNixOSTest {
         hostSessionBus = true;
         gpu = false;
         audio = false;
+        deviceIdentity = "test device";
         networkArgs = [
           "--ns-mac-addr"
           "02:00:00:00:00:01"

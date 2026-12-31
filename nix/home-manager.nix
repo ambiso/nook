@@ -873,6 +873,10 @@ let
             # Only then: a sandbox without it keeps its manifest unchanged.
             directoryCompletion = 1;
           }
+          // lib.optionalAttrs (cfg.deviceIdentity != null) {
+            # Only then: a sandbox without it keeps its manifest unchanged.
+            inherit (cfg) deviceIdentity;
+          }
           // lib.optionalAttrs (outer.landlock == "required") {
             # Only then: the default keeps every manifest unchanged.
             landlock = "required";
@@ -1123,6 +1127,28 @@ let
             automatic forwarding in both directions. Later pasta port options
             replace the corresponding `none` default, so a profile can publish
             an explicit mapping without enabling unrelated forwarding.
+          '';
+        };
+        deviceIdentity = lib.mkOption {
+          type = types.nullOr types.nonEmptyStr;
+          default = null;
+          example = "laptop";
+          description = ''
+            Any text to derive the MAC address and `/etc/machine-id` of the
+            sandbox's persistent instances from, so they stay the same after a
+            reinstall or on another host. The names of the sandbox and the
+            instance are hashed with it, so each instance gets its own values,
+            and renaming either changes them.
+
+            By default, each persistent instance keeps random values in its
+            state directory. Setting this replaces them but leaves their files
+            alone. Changing it restarts running instances. A `--ns-mac-addr` in
+            `networkArgs` still takes precedence. Ephemeral instances get
+            random values at every start either way.
+
+            This is not a secret: it is written to the Nix store, which guests
+            can read. Do not derive it from the host's own machine ID or MAC
+            address.
           '';
         };
         extraSystemCalls = lib.mkOption {

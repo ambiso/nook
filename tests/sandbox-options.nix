@@ -93,6 +93,7 @@ let
         }
       ];
       ports.udp = [ 50509 ];
+      deviceIdentity = "laptop";
     };
     # Two definitions merge into the list; a port both name is forwarded once.
     dev = {
@@ -120,6 +121,15 @@ let
       ports.udp = [ 50509 ];
     };
   };
+
+  refusesEmptyDeviceIdentity =
+    !(builtins.tryEval
+      (evaluate true {
+        dev = sandbox // {
+          deviceIdentity = "";
+        };
+      }).home-manager.users.alice.programs.nook.sandboxes.dev.deviceIdentity
+    ).success;
 
   # pasta refuses port 0, so the option does too.
   refusesPortZero =
@@ -150,6 +160,7 @@ assert
   ];
 assert sandboxes.plain.networkArgs == [ ];
 assert refusesPortZero;
+assert refusesEmptyDeviceIdentity;
 assert sandboxes.plain.deviceRules == [ ];
 assert (builtins.head sandboxes.steam.deviceRules).access == "read";
 assert sandboxes.steam._container.systemd.services ? sandbox-device-links;
@@ -159,6 +170,9 @@ pkgs.runCommand "sandbox-options" { } ''
   # newline).
   tail -n 2 ${sandboxes.steam._profile}/pasta | diff -u - ${pkgs.writeText "expected" "--udp-ports\n50509"}
   grep -F 'deviceRules' ${sandboxes.steam._profile}/profile | grep -F '"interface":"00"'
+  # The profile holds framed pairs; without the option it has no such key.
+  grep -aF deviceIdentity ${sandboxes.steam._profile}/profile | grep -aF laptop
+  if grep -aF deviceIdentity ${sandboxes.plain._profile}/profile; then exit 1; fi
   grep '^device-rule' ${sandboxes.steam._profile}/mounts | diff -u - ${pkgs.writeText "expected-devices" ''
     device-rule	/dev/input	/dev/input
     device-rule	/dev/hidraw*	/dev/hidraw*

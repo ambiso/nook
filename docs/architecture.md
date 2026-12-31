@@ -74,7 +74,9 @@ Persistent instances keep a random MAC address and machine ID in
 `<state>/instances/<instance>/mac-address` and `machine-id`, created at their
 first start. The supervisor passes them to pasta (`--ns-mac-addr`) and nspawn
 (`--uuid`). They are not derived from the host's own. An invalid file stops the
-start instead of being replaced. `--ns-mac-addr` in a profile's `networkArgs`
+start instead of being replaced. With `deviceIdentity`, the supervisor derives
+both from a SHA-256 hash of that text, the sandbox's name and the instance's
+name, and neither reads nor writes the files. `--ns-mac-addr` in a profile's `networkArgs`
 overrides the address for all its instances. Ephemeral instances, including main
 with `persistent = false`, get new values at every start.
 

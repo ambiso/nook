@@ -4,6 +4,7 @@ import re
 import shlex
 import textwrap
 import time
+import uuid
 from datetime import timedelta
 
 machine.start()
@@ -157,6 +158,15 @@ def saved_identity(instance):
     files = f"{directory}/machine-id {directory}/mac-address"
     assert machine.succeed(f"stat -c '%U %a' {files}").splitlines() == ["alice 600"] * 2
     return tuple(machine.succeed(f"cat {files}").split())
+
+
+def derived_machine_id(*inputs):
+    """What InstanceIdentity::derive makes of a deviceIdentity."""
+    parts = [part.encode() for part in ("nook machine-id", *inputs)]
+    framed = b"".join(len(part).to_bytes(8, "big") + part for part in parts)
+    return str(uuid.UUID(bytes=hashlib.sha256(framed).digest()[:16], version=4)).replace(
+        "-", ""
+    )
 
 
 def screen(output, rows=24, columns=100):
@@ -804,8 +814,14 @@ try:
     machine.succeed(
         as_owner("grep -Fx eu.ambiso.sandbox.profile_direct.main ~/portal-appids")
     )
-    # A profile's own MAC address replaces the instance's.
-    assert identity(sandbox="direct")[1] == "02:00:00:00:00:01"
+    # A profile's deviceIdentity decides the machine ID, and nothing is saved.
+    # Its own MAC address replaces the derived one.
+    assert identity(sandbox="direct") == (
+        derived_machine_id("test device", "direct", "main"),
+        "02:00:00:00:00:01",
+    )
+    direct = "/home/alice/.local/state/nook/direct/instances/main"
+    machine.succeed(f"test ! -e {direct}/machine-id; test ! -e {direct}/mac-address")
     cli("stop direct")
     cli(
         "launch no-portals -- bash -ec 'test ! -e /run/host/portal-bus; test ! -e /run/host/doc; ! systemctl --user is-active --quiet sandbox-portals.service; ! dbus-send --session --print-reply --dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.DBus.Peer.Ping'"

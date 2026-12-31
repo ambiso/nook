@@ -4,7 +4,7 @@ use crate::{
     },
     device_rules::{Access, Rules},
     directory_completion, host_paths,
-    instance_identity::InstanceIdentity,
+    instance_identity::{self, InstanceIdentity},
 };
 use std::{
     env,
@@ -292,6 +292,13 @@ fn supervisor_identity(profile: &Profile) -> Result<String> {
     if let Some(rules) = profile.values.get("deviceRules") {
         append(&mut supervisor_identity, "deviceRules", rules);
     }
+    if let Some(device) = profile.values.get(instance_identity::PROFILE_KEY) {
+        append(
+            &mut supervisor_identity,
+            instance_identity::PROFILE_KEY,
+            device,
+        );
+    }
     Ok(supervisor_identity)
 }
 
@@ -359,6 +366,7 @@ mod reload_tests {
                 "inheritAppearance\t0\n",
                 "extraSystemCalls\tperf_event_open\n",
                 "directoryCompletion\t1\n",
+                "deviceIdentity\tlaptop\n",
                 "supervisorContract\t1\n",
                 "supervisorExecutable\t/nix/store/test-nook/bin/.nook-root-wrapped\n",
             ),
@@ -426,6 +434,9 @@ mod reload_tests {
             changed.mounts[index].source = MountSource::Path("/changed".into());
             assert_ne!(identity, supervisor_identity(&changed).unwrap());
         }
+        let mut without_device = profile.clone();
+        without_device.values.remove("deviceIdentity");
+        assert_ne!(identity, supervisor_identity(&without_device).unwrap());
         let mut first = profile.clone();
         first
             .values
@@ -1519,13 +1530,19 @@ pub fn serve(profile: &Profile, instance: &str) -> Result<i32> {
     ];
     // Ephemeral instances get a random MAC address and machine ID from pasta
     // and nspawn at every start.
-    let identity = if persistent_home.is_some() {
+    let identity = if persistent_home.is_none() {
+        None
+    } else if let Some(device) = profile.values.get(instance_identity::PROFILE_KEY) {
+        Some(InstanceIdentity::derive(
+            device,
+            profile.get("name")?,
+            instance,
+        ))
+    } else {
         let state = Path::new(profile.get("state")?);
         Some(as_user(profile, || {
             InstanceIdentity::load_or_create(state, instance)
         })?)
-    } else {
-        None
     };
     if let Some(identity) = &identity {
         // nspawn uses this because the image's /etc/machine-id is empty.

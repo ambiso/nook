@@ -1,8 +1,10 @@
-//! The MAC address and machine ID of a persistent instance. Both are random,
-//! created at the instance's first start, and kept next to its home, so the
-//! guest looks like the same computer after every restart.
+//! The MAC address and machine ID of a persistent instance, which make the guest
+//! look like the same computer after every restart. By default both are random,
+//! created at the instance's first start and kept next to its home. A profile's
+//! `deviceIdentity` derives them instead.
 
 use crate::{config::Result, storage::ensure_directory_beneath};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -10,6 +12,8 @@ use std::{
     path::Path,
 };
 
+/// Profile value the identity is derived from.
+pub const PROFILE_KEY: &str = "deviceIdentity";
 const MAC_ADDRESS_FILE: &str = "mac-address";
 const MACHINE_ID_FILE: &str = "machine-id";
 /// Both values are shorter, with their newline.
@@ -22,6 +26,16 @@ pub struct InstanceIdentity {
 }
 
 impl InstanceIdentity {
+    /// The identity a profile's `deviceIdentity` gives one of its instances.
+    /// Changing this function changes the identity of existing instances.
+    pub fn derive(device: &str, sandbox: &str, instance: &str) -> Self {
+        let derive = |label| digest([label, device, sandbox, instance]);
+        Self {
+            mac_address: format_mac_address(first_bytes(derive("nook mac-address"))),
+            machine_id: format_machine_id(first_bytes(derive("nook machine-id"))),
+        }
+    }
+
     /// Read the identity of a persistent instance, creating what is missing.
     /// Call this with the owner's credentials, holding the instance's lock. An
     /// invalid file is an error: replacing it would change the identity.
@@ -44,6 +58,20 @@ impl InstanceIdentity {
             )?,
         })
     }
+}
+
+/// Each part follows its length, so moving text between parts changes the hash.
+fn digest(parts: [&str; 4]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
+
+fn first_bytes<const N: usize>(digest: [u8; 32]) -> [u8; N] {
+    std::array::from_fn(|index| digest[index])
 }
 
 fn read_or_create(
@@ -161,6 +189,38 @@ mod tests {
             format!("{}\n", main.machine_id)
         );
         assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_device_identity_always_derives_the_same_values() {
+        assert_eq!(
+            InstanceIdentity::derive("laptop", "dev", "main"),
+            InstanceIdentity {
+                mac_address: "42:60:47:65:4d:d7".into(),
+                machine_id: "d1ddc78cf18c4ad291023d3e7bdd7c0c".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn every_input_and_its_boundaries_change_the_derived_values() {
+        let identities = [
+            ("laptop", "dev", "main"),
+            ("desktop", "dev", "main"),
+            ("laptop", "steam", "main"),
+            ("laptop", "dev", "n-main"),
+            ("laptopd", "ev", "main"),
+            ("laptop", "devm", "ain"),
+        ]
+        .map(|(device, sandbox, instance)| InstanceIdentity::derive(device, sandbox, instance));
+        for (index, first) in identities.iter().enumerate() {
+            assert!(valid_mac_address(&first.mac_address));
+            assert!(valid_machine_id(&first.machine_id));
+            for second in &identities[index + 1..] {
+                assert_ne!(first.mac_address, second.mac_address);
+                assert_ne!(first.machine_id, second.machine_id);
+            }
+        }
     }
 
     #[test]
