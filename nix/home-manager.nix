@@ -1142,9 +1142,9 @@ let
 
             By default, each persistent instance keeps random values in its
             state directory. Setting this replaces them but leaves their files
-            alone. Changing it restarts running instances. A `--ns-mac-addr` in
-            `networkArgs` still takes precedence. Ephemeral instances get
-            random values at every start either way.
+            alone. Stop and launch running instances to apply a change.
+            A `--ns-mac-addr` in `networkArgs` still takes precedence. Ephemeral
+            instances get random values at every start either way.
 
             This is not a secret: it is written to the Nix store, which guests
             can read. Do not derive it from the host's own machine ID or MAC
